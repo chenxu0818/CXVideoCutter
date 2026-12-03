@@ -7,7 +7,7 @@ import tempfile
 from fractions import Fraction
 from typing import List
 
-from PySide6.QtCore import QEvent, QRect, Qt, QTimer, QUrl
+from PySide6.QtCore import QEvent, QRect, QSize, Qt, QTimer, QUrl
 from PySide6.QtGui import QAction, QDragEnterEvent, QDropEvent, QGuiApplication, QKeySequence
 from PySide6.QtMultimedia import QAudioOutput, QMediaPlayer
 from PySide6.QtMultimediaWidgets import QVideoWidget
@@ -24,7 +24,7 @@ from ..core.logger import cleanup_old_logs, log_error, log_info
 from ..core.models import Chapter, MediaSource, Segment
 from ..core.settings import AppSettings, default_output_dir
 from ..core.taskbar_progress import TaskbarProgress
-from ..core.theme import apply_theme
+from ..core.theme import apply_theme, palette
 from ..core.ui_scale import ui_px
 from ..version import APP_VERSION_TAG
 from .app_icon import app_icon
@@ -33,6 +33,7 @@ from .export_panel import ExportPanel
 from .filmstrip import FilmstripLoader, FilmstripWidget
 from .gesture_slider import GestureSlider
 from .helpers import FrameView, KeyframeLoader, PreviewFrameLoader, ThumbnailLoader, TimeEdit
+from .icons import icon
 from .log_dialog import LogDialog
 from .msgbox import ask_yes_no, show_about, show_info, show_warning
 from .segment_panel import SegmentPanel
@@ -115,7 +116,6 @@ class MainWindow(QMainWindow):
         self._wire()
         self._update_segment_ui()
         self._update_track_ui()
-        self.statusBar().showMessage(f"FFmpeg: {probe_version()}")
 
     # ------------------------------------------------------------------
     # 窗口尺寸自适应
@@ -295,7 +295,7 @@ class MainWindow(QMainWindow):
         self.btn_export_top.clicked.connect(self.open_export_dialog)
         toolbar.addWidget(self.btn_export_top)
 
-        # 左侧：预览 + 控制 + 时间轴
+        # 左侧：预览 + 控制 + 时间轴（预览自动占满剩余高度，不做纵向拖拽）
         left = QWidget()
         left_layout = QVBoxLayout(left)
         left_layout.setContentsMargins(8, 8, 8, 8)
@@ -311,39 +311,50 @@ class MainWindow(QMainWindow):
         self.preview_stack.addWidget(self.frame_view)     # 页 0：静帧
         self.preview_stack.addWidget(self.video_widget)   # 页 1：实时播放
         preview_layout.addWidget(self.preview_stack, 1)
-        self.preview.setMinimumHeight(ui_px(320))
+        self.preview.setMinimumHeight(ui_px(200))
+        self.preview.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
         self.preview_stack.setCurrentIndex(0)
-        # 左侧上下分割：视频预览高度可拖拽调整，右侧仍可调整宽度
-        left_splitter = QSplitter(Qt.Orientation.Vertical)
-        left_splitter.addWidget(self.preview)
+        left_layout.addWidget(self.preview, 1)
+
         controls = QWidget()
         controls_layout = QVBoxLayout(controls)
         controls_layout.setContentsMargins(0, 0, 0, 0)
         controls_layout.setSpacing(2)
-        left_splitter.addWidget(controls)
-        left_splitter.setSizes([ui_px(560), ui_px(360)])
-        left_splitter.setStretchFactor(0, 1)
-        left_splitter.setStretchFactor(1, 0)
-        left_splitter.setCollapsible(0, True)
-        left_splitter.setCollapsible(1, False)
-        left_layout.addWidget(left_splitter, 1)
+        left_layout.addWidget(controls, 0)
 
-        # 帧预览条（当前帧居中）
+        # 帧预览条（当前帧居中），带折叠按钮；折叠后视频区域自动填充
+        self._filmstrip_collapsed = False
+        strip_header = QHBoxLayout()
+        strip_header.setContentsMargins(0, 0, 0, 0)
+        strip_header.addStretch(1)
+        self.btn_filmstrip_toggle = QPushButton()
+        self.btn_filmstrip_toggle.setObjectName("iconButton")
+        self.btn_filmstrip_toggle.setFixedSize(ui_px(34), ui_px(22))
+        self.btn_filmstrip_toggle.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_filmstrip_toggle.clicked.connect(self._toggle_filmstrip)
+        strip_header.addWidget(self.btn_filmstrip_toggle)
+        controls_layout.addLayout(strip_header)
         controls_layout.addWidget(self.filmstrip)
 
-        # 播放控制
+        # 播放控制：播放/暂停、停止、静音使用纯图标按钮（参考 CXPurePlayer）
         play_row = QHBoxLayout()
-        self.btn_play = QPushButton(tr("▶ 播放"))
-        self.btn_play.setFixedWidth(ui_px(84))
-        self.btn_stop = QPushButton(tr("■ 停止"))
-        self.btn_stop.setFixedWidth(ui_px(70))
+        self.btn_play = QPushButton()
+        self.btn_play.setObjectName("iconButton")
+        self.btn_play.setFixedSize(ui_px(34), ui_px(30))
+        self.btn_play.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_stop = QPushButton()
+        self.btn_stop.setObjectName("iconButton")
+        self.btn_stop.setFixedSize(ui_px(34), ui_px(30))
+        self.btn_stop.setCursor(Qt.CursorShape.PointingHandCursor)
         self.position_slider = GestureSlider(Qt.Orientation.Horizontal)
         self.time_label = QLabel("00:00:00.000 / 00:00:00.000")
         self.time_label.setMinimumWidth(ui_px(230))
         self.time_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.btn_mute = QPushButton(tr("静音"))
+        self.btn_mute = QPushButton()
+        self.btn_mute.setObjectName("iconButton")
         self.btn_mute.setCheckable(True)
-        self.btn_mute.setFixedWidth(ui_px(48))
+        self.btn_mute.setFixedSize(ui_px(34), ui_px(30))
+        self.btn_mute.setCursor(Qt.CursorShape.PointingHandCursor)
         self.volume_slider = GestureSlider(Qt.Orientation.Horizontal)
         self.volume_slider.setObjectName("volumeSlider")
         self.volume_slider.setRange(0, 100)
@@ -430,9 +441,6 @@ class MainWindow(QMainWindow):
         )
         self.timeline.seekRequested.connect(self.seek)
         self.timeline.segmentCreated.connect(self.add_segment)
-        self.timeline.positionChanged.connect(
-            lambda t: self.statusBar().showMessage(f"{tr('鼠标位置：')}{format_time(t)}", 2000)
-        )
         controls_layout.addWidget(self.timeline, 0)
 
         # 右侧：片段 + 轨道
@@ -447,17 +455,21 @@ class MainWindow(QMainWindow):
         splitter.setSizes([420, 380])
         right_layout.addWidget(splitter)
 
-        main_splitter = QSplitter(Qt.Orientation.Horizontal)
-        main_splitter.addWidget(left)
-        main_splitter.addWidget(right)
-        main_splitter.setStretchFactor(0, 80)   # 右侧收窄，给左侧帧预览条更多宽度
-        main_splitter.setStretchFactor(1, 20)
-        main_splitter.setSizes([1152, 288])
+        # 左右面板固定布局：左侧自适应，右侧固定 280px（无横向拖拽手柄）
+        body = QWidget()
+        body_layout = QHBoxLayout(body)
+        body_layout.setContentsMargins(0, 0, 0, 0)
+        body_layout.setSpacing(0)
+        body_layout.addWidget(left, 1)
+        body_layout.addWidget(right, 0)
+        self.left_pane = left
+        self.right_pane = right
+        self._apply_pane_widths()
 
         central = QWidget()
         root = QVBoxLayout(central)
         root.setContentsMargins(0, 0, 0, 0)
-        root.addWidget(main_splitter, 1)
+        root.addWidget(body, 1)
         self.setCentralWidget(central)
 
         # 导出设置对话框
@@ -512,7 +524,53 @@ class MainWindow(QMainWindow):
         layout.addWidget(nxt)
         return widget, label
 
+    # ------------------------------------------------------------------
+    # 布局：右侧固定宽度 / 帧预览条折叠
+    # ------------------------------------------------------------------
+    def _apply_pane_widths(self) -> None:
+        """右侧面板固定 280px（按界面缩放换算），左侧占满剩余宽度。"""
+        self.right_pane.setFixedWidth(ui_px(280))
+
+    def _refresh_filmstrip_button(self) -> None:
+        color = palette().get("text_soft", "#aab6cb")
+        self.btn_filmstrip_toggle.setIcon(
+            icon("chevron_down" if self._filmstrip_collapsed else "chevron_up", color)
+        )
+        self.btn_filmstrip_toggle.setIconSize(QSize(ui_px(16), ui_px(16)))
+        self.btn_filmstrip_toggle.setToolTip(
+            tr("展开帧预览") if self._filmstrip_collapsed else tr("收起帧预览")
+        )
+
+    def _toggle_filmstrip(self) -> None:
+        """收起/展开帧预览条；收起后视频区域自动占满腾出的高度。"""
+        self._filmstrip_collapsed = not self._filmstrip_collapsed
+        self.filmstrip.setVisible(not self._filmstrip_collapsed)
+        self._refresh_filmstrip_button()
+        if not self._filmstrip_collapsed and self.sources:
+            self._request_filmstrip()
+
+    # ------------------------------------------------------------------
+    # 图标按钮（播放/暂停/停止/静音）
+    # ------------------------------------------------------------------
+    def _refresh_playback_icons(self) -> None:
+        """按当前主题与主窗口缩放重绘控制图标，并同步按钮提示文字。"""
+        color = palette().get("text_soft", "#aab6cb")
+        size = QSize(ui_px(20), ui_px(20))
+        playing = self.player.playbackState() == QMediaPlayer.PlaybackState.PlayingState
+        self.btn_play.setIcon(icon("pause" if playing else "play", color))
+        self.btn_play.setIconSize(size)
+        self.btn_play.setToolTip(tr("暂停") if playing else tr("播放"))
+        self.btn_stop.setIcon(icon("stop", color))
+        self.btn_stop.setIconSize(size)
+        self.btn_stop.setToolTip(tr("停止"))
+        muted = self.btn_mute.isChecked()
+        self.btn_mute.setIcon(icon("mute" if muted else "volume", color))
+        self.btn_mute.setIconSize(size)
+        self.btn_mute.setToolTip(tr("取消静音") if muted else tr("静音"))
+
     def _wire(self) -> None:
+        self._refresh_playback_icons()
+        self._refresh_filmstrip_button()
         self.btn_play.clicked.connect(self.toggle_play)
         self.btn_stop.clicked.connect(self.stop)
         self.btn_mute.clicked.connect(self._toggle_mute)
@@ -638,6 +696,7 @@ class MainWindow(QMainWindow):
         self.out_point = min(duration, 10.0) if duration > 0 else 0.0
 
         self.file_label.setText(os.path.basename(path))
+        self.export_panel.setSourcePath(path)
         self.player.setSource(QUrl.fromLocalFile(path))
         self.timeline.setMedia(duration, [])
         self.timeline.setInOut(self.in_point, self.out_point)
@@ -651,7 +710,6 @@ class MainWindow(QMainWindow):
         self.seek(0)   # 已包含静帧与帧预览条刷新
         self._update_segment_ui()
         self._update_track_ui()
-        self.statusBar().showMessage(tr("正在扫描关键帧…"))
 
         if self._key_loader and self._key_loader.isRunning():
             self._key_loader.terminate()
@@ -664,7 +722,6 @@ class MainWindow(QMainWindow):
         self._keyframes_ready = True
         self.timeline.canvas.keyframes = frames
         self.timeline.canvas.update()
-        self.statusBar().showMessage(f"{tr('关键帧已加载：')}{len(frames)}{tr('个')}")
 
     def toggle_play(self) -> None:
         if self.player.playbackState() == QMediaPlayer.PlaybackState.PlayingState:
@@ -703,7 +760,7 @@ class MainWindow(QMainWindow):
 
     def _on_playback_state(self, state) -> None:
         playing = state == QMediaPlayer.PlaybackState.PlayingState
-        self.btn_play.setText(tr("⏸ 暂停") if playing else tr("▶ 播放"))
+        self._refresh_playback_icons()
         if playing:
             if self._video_page_ready:
                 self._show_video_view()
@@ -721,11 +778,11 @@ class MainWindow(QMainWindow):
         if value > 0 and self.audio_output.isMuted():
             self.audio_output.setMuted(False)
             self.btn_mute.setChecked(False)
-            self.btn_mute.setText(tr("静音"))
+        self._refresh_playback_icons()
 
     def _toggle_mute(self, checked: bool) -> None:
         self.audio_output.setMuted(checked)
-        self.btn_mute.setText(tr("取消静音") if checked else tr("静音"))
+        self._refresh_playback_icons()
 
     def _update_time_label(self) -> None:
         total = self.sources[0].duration if self.sources else 0.0
@@ -823,9 +880,6 @@ class MainWindow(QMainWindow):
         self.segments.append(seg)
         self._update_segment_ui()
         self._thumb_loader.add(seg.id, self.sources[0].path, seg.start)
-        self.statusBar().showMessage(
-            f"{tr('已添加片段')} {len(self.segments)}：{format_time(start)} → {format_time(end)}"
-        )
 
     def remove_segment(self, seg_id: int) -> None:
         self.segments = [s for s in self.segments if s.id != seg_id]
@@ -892,7 +946,6 @@ class MainWindow(QMainWindow):
             stream.external = True
         self.sources.append(source)
         self._update_track_ui()
-        self.statusBar().showMessage(f"{tr('已添加外部轨道：')}{os.path.basename(path)}")
 
     def remove_track(self, input_index: int, stream_index: int) -> None:
         if input_index == 0:
@@ -967,10 +1020,6 @@ class MainWindow(QMainWindow):
             self.export_panel.setOutputDir(output_dir)
             self.retranslate()
             self.timeline.canvas.update()
-            message = tr("设置已保存")
-            if (scale_mode, scale_percent) != (old_mode, old_percent):
-                message += "　" + tr("界面缩放提示")
-            self.statusBar().showMessage(message)
 
     def _apply_appearance(self, theme: str, scale_mode: str, scale_percent: int,
                           old_mode: str, old_percent: int) -> None:
@@ -986,6 +1035,10 @@ class MainWindow(QMainWindow):
         apply_theme(QApplication.instance(), theme, m)
         m.apply_font(QApplication.instance())
         rescale_widget_tree(self, new_scale / max(old_scale, 0.01))
+        self._refresh_playback_icons()
+        self._refresh_filmstrip_button()
+        self.segment_panel.fix_header_height()
+        self._apply_pane_widths()
         if not self.isMaximized():
             ratio = new_scale / max(old_scale, 0.01)
             self.resize(
@@ -1016,7 +1069,8 @@ class MainWindow(QMainWindow):
 
         self.export_panel._update_settings()
         settings = self.export_panel.settings
-        if not settings.output_dir or not os.path.isdir(settings.output_dir):
+        if not settings.output_file:
+            # 没有指定输出文件时回到目录选择，并为该文件生成默认路径
             directory = QFileDialog.getExistingDirectory(
                 self, tr("选择输出目录"), settings.output_dir or default_output_dir()
             )
@@ -1024,6 +1078,12 @@ class MainWindow(QMainWindow):
                 return
             self.export_panel.setOutputDir(directory)
             settings = self.export_panel.settings
+        output_dir = os.path.dirname(settings.output_file) or settings.output_dir
+        try:
+            os.makedirs(output_dir, exist_ok=True)
+        except OSError as exc:
+            show_warning(self, tr("提示"), str(exc))
+            return
 
         self.export_panel.setBusy(True)
         self.export_panel.setProgress(0, tr("准备导出…"))
@@ -1094,12 +1154,7 @@ class MainWindow(QMainWindow):
         self.btn_export_top.setText(tr("导出"))
         if not self.sources:
             self.file_label.setText(tr("未打开视频"))
-        self.btn_play.setText(
-            tr("⏸ 暂停") if self.player.playbackState() == QMediaPlayer.PlaybackState.PlayingState
-            else tr("▶ 播放")
-        )
-        self.btn_stop.setText(tr("■ 停止"))
-        self.btn_mute.setText(tr("取消静音") if self.btn_mute.isChecked() else tr("静音"))
+        self._refresh_playback_icons()
         self.volume_slider.setToolTip(tr("音量"))
         self.label_seek.setText(tr("精确定位："))
         for label, text in zip(self._step_labels, (tr("逐帧:"), tr("1 秒:"), tr("30 秒:"))):

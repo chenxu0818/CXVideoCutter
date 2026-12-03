@@ -274,7 +274,8 @@ class ExportWorker(QThread):
         temp_dir = ""
         log_info("=== 开始导出任务 ===")
         log_info(f"模式={self.settings.mode} 分辨率={self.settings.resolution} "
-                 f"容器={self.settings.container} 输出目录={self.settings.output_dir} "
+                 f"容器={self.settings.container} 输出文件={self.settings.output_file} "
+                 f"输出目录={self.settings.output_dir} "
                  f"片段数={len(self.segments)} 章节数={len(self.chapters)}")
         try:
             if not self.sources:
@@ -302,6 +303,20 @@ class ExportWorker(QThread):
             stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
             log_info(f"导出时间戳={stamp}")
 
+            # 输出文件（含用户自定义文件名）优先；未指定时回退到输出目录 + 时间戳命名
+            output_file = self.settings.output_file.strip()
+            if output_file:
+                out_dir = os.path.dirname(output_file) or self.settings.output_dir
+                out_stem, out_ext = os.path.splitext(os.path.basename(output_file))
+                if not out_stem:
+                    out_stem = f"{stem}_{stamp}"
+            else:
+                out_dir = self.settings.output_dir
+                out_stem = f"{stem}_{stamp}"
+                out_ext = ""
+            if out_dir:
+                os.makedirs(out_dir, exist_ok=True)
+
             for i, seg in enumerate(self.segments):
                 if self.cancel_event.is_set():
                     self.cancelled.emit(True, "")
@@ -309,8 +324,9 @@ class ExportWorker(QThread):
                 if merge:
                     out_path = os.path.join(temp_dir, f"seg_{i + 1:05d}.{ext}")
                 else:
+                    # 多段分别导出：在用户指定的文件名基础上加片段序号
                     out_path = os.path.join(
-                        self.settings.output_dir, f"{stem}_{stamp}_片段{i + 1:02d}.{ext}"
+                        out_dir, f"{out_stem}_片段{i + 1:02d}.{ext}"
                     )
 
                 self._emit(
@@ -353,7 +369,8 @@ class ExportWorker(QThread):
                 if self.cancel_event.is_set():
                     self.cancelled.emit(True, "")
                     return
-                merged_path = os.path.join(self.settings.output_dir, f"{stem}_{stamp}_合并.{ext}")
+                # 合并导出直接使用用户指定的完整文件名
+                merged_path = os.path.join(out_dir, f"{out_stem}.{ext}")
                 self._emit(int((total - 1) * 100 / total), tr("正在合并片段…"))
 
                 list_path = os.path.join(temp_dir, "concat.txt")

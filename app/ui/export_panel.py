@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import os
+from datetime import datetime
+
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
     QButtonGroup, QComboBox, QFileDialog, QFormLayout, QHBoxLayout,
@@ -29,6 +32,9 @@ class ExportPanel(QWidget):
     def __init__(self, parent=None):
         super().__init__(parent)
         self.settings = ExportSettings()
+        self._source_path = ""
+        self._default_dir = ""
+        self._user_edited_file = False
         root = QVBoxLayout(self)
         root.setContentsMargins(10, 8, 10, 8)
         root.setSpacing(6)
@@ -63,17 +69,20 @@ class ExportPanel(QWidget):
         self.combo_format.currentIndexChanged.connect(self._update_settings)
         self.form.addRow(tr("导出格式"), self.combo_format)
 
-        self.dir_widget = QWidget()
-        dir_layout = QHBoxLayout(self.dir_widget)
-        dir_layout.setContentsMargins(0, 0, 0, 0)
-        self.edit_dir = QLineEdit()
-        self.edit_dir.setPlaceholderText(tr("选择导出目录"))
-        self.btn_browse = QPushButton(tr("浏览…"))
+        self.file_widget = QWidget()
+        file_layout = QHBoxLayout(self.file_widget)
+        file_layout.setContentsMargins(0, 0, 0, 0)
+        self.edit_file = QLineEdit()
+        self.edit_file.setPlaceholderText(tr("选择输出文件"))
+        self.edit_file.textEdited.connect(lambda _: setattr(self, "_user_edited_file", True))
+        # 按钮文案不带省略号，宽度保持不变
+        self.btn_browse = QPushButton(tr("浏览"))
         self.btn_browse.setFixedWidth(ui_px(64))
-        dir_layout.addWidget(self.edit_dir, 1)
-        dir_layout.addWidget(self.btn_browse)
+        file_layout.addWidget(self.edit_file, 1)
+        file_layout.addWidget(self.btn_browse)
         self.btn_browse.clicked.connect(self._browse)
-        self.form.addRow(tr("输出目录"), self.dir_widget)
+        self.combo_format.currentIndexChanged.connect(self._on_format_changed)
+        self.form.addRow(tr("输出文件"), self.file_widget)
         root.addLayout(self.form)
 
         self.info = QLabel()
@@ -102,18 +111,37 @@ class ExportPanel(QWidget):
         root.addWidget(self.status)
         self._update_settings()
 
+    def _on_format_changed(self, *_args) -> None:
+        """切换封装格式时同步文件名后缀，保证所见即所得。"""
+        current = self.edit_file.text().strip()
+        if not current:
+            self._update_settings()
+            return
+        base, _old_ext = os.path.splitext(current)
+        if base:
+            self.edit_file.setText(f"{base}.{self._target_ext()}")
+        self._update_settings()
+
     # ------------------------------------------------------------------
     def _browse(self) -> None:
-        path = QFileDialog.getExistingDirectory(self, tr("选择输出目录"), self.edit_dir.text())
+        """选择/重命名输出文件；用户可直接在输入框里改文件名。"""
+        current = self.edit_file.text().strip()
+        path, _ = QFileDialog.getSaveFileName(
+            self, tr("选择输出文件"), current,
+            f"{tr('视频文件 (*.mp4 *.mkv *.mov *.avi *.ts *.flv *.webm *.m4v)')};;"
+            f"{tr('所有文件 (*.*)')}",
+        )
         if path:
-            self.edit_dir.setText(path)
+            self.edit_file.setText(path)
             self._update_settings()
 
     def _update_settings(self, *args) -> None:
         self.settings.mode = "merge" if self.rb_merge.isChecked() else "separate"
         self.settings.resolution = ["original", "720p", "1080p", "4k"][self.combo_res.currentIndex()]
         self.settings.container = ["original", "mkv", "mp4"][self.combo_format.currentIndex()]
-        self.settings.output_dir = self.edit_dir.text()
+        self.settings.output_file = self.edit_file.text().strip()
+        if self.settings.output_file:
+            self.settings.output_dir = os.path.dirname(self.settings.output_file)
         self.info.setText(tr("原分辨率将直接复制视频流，剪辑速度最快且画质无损。")
                           if self.settings.resolution == "original" else
                           tr("非原分辨率：视频流将使用 H.264 重新编码，音频保持复制。"))
@@ -124,7 +152,7 @@ class ExportPanel(QWidget):
         # 导出期间锁定所有设置项，避免参数在任务进行中被改动导致结果不一致
         for widget in (
             self.rb_separate, self.rb_merge, self.combo_res,
-            self.combo_format, self.edit_dir, self.btn_browse,
+            self.combo_format, self.edit_file, self.btn_browse,
         ):
             widget.setEnabled(not busy)
 
@@ -138,8 +166,45 @@ class ExportPanel(QWidget):
         self.status.setText(tr("就绪"))
 
     def setOutputDir(self, path: str) -> None:  # noqa: N802
-        self.edit_dir.setText(path)
+        """更新默认保存目录；文件名保持不变，没有文件名时生成一个。"""
+        self._default_dir = path
+        self.settings.output_dir = path
+        self._refresh_default_file()
         self._update_settings()
+
+    def setSourcePath(self, video_path: str) -> None:  # noqa: N802
+        """打开主视频后按其文件名生成默认输出文件。"""
+        self._source_path = video_path
+        self._refresh_default_file()
+        self._update_settings()
+
+    def _target_ext(self) -> str:
+        container = ["original", "mkv", "mp4"][self.combo_format.currentIndex()]
+        if container == "mkv":
+            return "mkv"
+        if container == "mp4":
+            return "mp4"
+        if self._source_path:
+            ext = os.path.splitext(self._source_path)[1].lstrip(".").lower()
+            if ext in ("mp4", "mkv", "mov", "avi", "ts", "flv", "webm", "m4v"):
+                return ext
+        return "mp4"
+
+    def _refresh_default_file(self) -> None:
+        """生成默认输出文件全路径；用户已经手改文件名时保留其输入。"""
+        if self.edit_file.text().strip() and self._user_edited_file:
+            return
+        directory = getattr(self, "_default_dir", "") or self.settings.output_dir
+        if not directory:
+            return
+        if self._source_path:
+            stem = os.path.splitext(os.path.basename(self._source_path))[0]
+        else:
+            stem = "video"
+        stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+        self.edit_file.setText(
+            os.path.join(directory, f"{stem}_{stamp}.{self._target_ext()}")
+        )
 
     def retranslate(self) -> None:
         self.title.setText(tr("导出设置"))
@@ -147,7 +212,7 @@ class ExportPanel(QWidget):
             (self.mode_widget, tr("导出方式")),
             (self.combo_res, tr("分辨率")),
             (self.combo_format, tr("导出格式")),
-            (self.dir_widget, tr("输出目录")),
+            (self.file_widget, tr("输出文件")),
         ]
         for widget, text in labels:
             label = self.form.labelForField(widget)
@@ -159,8 +224,8 @@ class ExportPanel(QWidget):
             self.combo_res.setItemText(i, tr(item))
         for i, item in enumerate(FORMAT_LABELS):
             self.combo_format.setItemText(i, tr(item))
-        self.edit_dir.setPlaceholderText(tr("选择导出目录"))
-        self.btn_browse.setText(tr("浏览…"))
+        self.edit_file.setPlaceholderText(tr("选择输出文件"))
+        self.btn_browse.setText(tr("浏览"))
         self.btn_export.setText(tr("开始导出"))
         self.btn_cancel.setText(tr("取消"))
         self._update_settings()

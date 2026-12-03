@@ -9,7 +9,7 @@ from PySide6.QtCore import Qt, Signal
 from PySide6.QtGui import QPixmap
 from PySide6.QtWidgets import (
     QAbstractItemView, QFrame, QHBoxLayout, QLabel, QListWidget,
-    QListWidgetItem, QPushButton, QVBoxLayout, QWidget,
+    QListWidgetItem, QPushButton, QSizePolicy, QVBoxLayout, QWidget,
 )
 
 from ..core.ui_scale import ui_px
@@ -109,8 +109,13 @@ class SegmentPanel(QWidget):
         self._segments: List[Segment] = []
         root = QVBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
+        root.setSpacing(2)
 
-        header = QHBoxLayout()
+        # 标题独立成固定高度的 widget：列表为空时标题仍固定在面板顶部，
+        # 不会被 QVBoxLayout 拉伸到垂直居中（此前添加布局导致标题居中显示）。
+        self.header_widget = QWidget()
+        header = QHBoxLayout(self.header_widget)
+        header.setContentsMargins(0, 0, 0, 0)
         self.title = QLabel(tr("已选片段"))
         self.title.setProperty("sectionTitle", True)
         self.count_label = QLabel(f"{tr('共 ')}0{tr(' 段')}")
@@ -118,7 +123,8 @@ class SegmentPanel(QWidget):
         header.addWidget(self.title)
         header.addStretch(1)
         header.addWidget(self.count_label)
-        root.addLayout(header)
+        root.addWidget(self.header_widget, 0)
+        self.fix_header_height()
 
         self.list = QListWidget()
         self.list.setObjectName("transparent")
@@ -131,6 +137,13 @@ class SegmentPanel(QWidget):
         self.empty.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.empty.setProperty("hint", True)
         root.addWidget(self.empty)
+
+    def fix_header_height(self) -> None:
+        """按 UI 缩放固定标题栏高度，保证标题始终贴顶且不被拉伸。"""
+        self.header_widget.setSizePolicy(
+            QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed
+        )
+        self.header_widget.setFixedHeight(ui_px(26))
 
     # ------------------------------------------------------------------
     def setSegments(self, segments: List[Segment]) -> None:  # noqa: N802

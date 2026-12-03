@@ -19,13 +19,14 @@ from ..core.theme import palette
 
 
 TICK_STEPS = [0.05, 0.1, 0.2, 0.5, 1, 2, 5, 10, 15, 30, 60, 120, 300, 600, 1800, 3600]
-MIN_DRAG_SECONDS = 5.0
+# 时间轴拖拽选段的最短时长：仅对拖拽生效，其他选段方式不受限制
+MIN_DRAG_SECONDS = 60.0
 
 
 class _Canvas(QWidget):
     seekRequested = Signal(float)
     segmentCreated = Signal(float, float)
-    positionChanged = Signal(float)   # 鼠标当前位置（用于状态栏）
+    positionChanged = Signal(float)   # 鼠标当前位置（预留信号，当前无界面消费）
     zoomChanged = Signal()
 
     def __init__(self, parent=None):

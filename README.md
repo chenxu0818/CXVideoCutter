@@ -1,159 +1,149 @@
 # CXVideoCutter
 
-[![Build Status](https://github.com/chenxu0818/CXVideoCutter/actions/workflows/build-macos.yml/badge.svg)](https://github.com/chenxu0818/CXVideoCutter/actions/workflows/build-macos.yml)
-[![Release](https://img.shields.io/github/v/release/chenxu0818/CXVideoCutter)](https://github.com/chenxu0818/CXVideoCutter/releases)
+[简体中文](README.zh-CN.md) | English
 
-基于 FFmpeg 与 PySide6 的跨平台视频剪辑工具。主打多段无损剪辑与合并，支持视频、音频、字幕、章节轨道管理，以及多语言、多主题界面。发布版已内嵌精简 FFmpeg / FFprobe，无需单独安装。
+![Build Status](https://github.com/chenxu0818/CXVideoCutter/actions/workflows/build-macos.yml/badge.svg)
 
-> 原分辨率模式使用 `-c:v copy` 直接复制视频流，速度快且画质无损；剪切边界会受源视频关键帧影响。如需精确到帧，请选择 720p / 1080p / 4K 重编码模式（H.264，CRF 18）。
+![Release](https://img.shields.io/github/v/release/chenxu0818/CXVideoCutter)
 
-## 功能特性
+A cross-platform video editing tool built on FFmpeg and PySide6. It focuses on lossless multi-segment cutting and merging, with video / audio / subtitle / chapter track management, multiple languages and themes. Released builds bundle a streamlined FFmpeg / FFprobe, so no separate installation is needed.
 
-- 多段选择：通过起点/终点按钮或时间轴拖拽选择多个片段，支持逐帧、1 秒、30 秒定位；时间轴拖拽选择最短 5 秒，避免双击误选。
-- 帧预览条：根据窗口分辨率动态调整帧数量，批量抽帧 + 缓存，点击帧即可定位。
-- 音量控制：预览播放支持音量调节与静音。
-- 布局可调：视频预览区支持宽度和高度拖拽调整。
-- 无损导出：原分辨率直接复制视频、音频、字幕流；不重编码，速度最快。
-- 重编码导出：720p / 1080p / 4K 使用 libx264 重编码视频，音频保持复制。
-- 导出方式：多段分别导出，或先分段处理再合并为一个文件。
-- 容器格式：保持原视频格式，或指定 MKV / MP4。
-- 轨道管理：展示主视频自带的视频、音频、字幕、附件轨道，可勾选是否参与导出；支持添加外部音轨/字幕。
-- 章节管理：按时间点添加章节，导出为 FFmetadata；合并时会自动重映射章节时间。
-- 拖入打开：把视频文件直接拖到窗口即可打开；同时拖入的音频/字幕会自动添加为外部轨道。
-- 触控板手势：Mac 上双指捏合缩放时间轴、双指左右滑动快进/定位；进度条与音量条支持双指滑动调节。
-- 分辨率自适应：显式声明 DPI 感知并统一走 Metrics 尺寸源；自动档按屏幕逻辑分辨率较短边分档，手动档可在 80%–200% 精细调整，缩放后立即生效、窗口等比调整；音量条保持固定大小不受缩放影响。
-- 多语言：简体中文、繁体中文、English，切换后立即生效。
-- 多主题：默认深色、深空蓝、霓虹紫、极光绿、赛博橙、科技蓝、星空科技。
-- 设置持久化：输出目录、语言、主题、是否允许片段重叠保存在本地 `settings.ini`。
-- 日志：按天写入 `log/YYYY-MM-DD.log`，记录导出命令、FFmpeg 输出和错误，便于排查问题。
-- 安全取消：导出过程中可取消，会终止 FFmpeg 进程树并清理临时文件。
-- 日志管理：日志菜单按日期列出日志并查看内容，自动清理 30 天前的日志。
-- 任务栏进度：Windows 下导出时在任务栏图标显示进度，失败/取消时自动恢复。
+> Original-resolution mode uses `-c:v copy` to copy the video stream directly: fast and lossless, but cut boundaries are limited by the source keyframes. For frame-accurate cuts, use the 720p / 1080p / 4K re-encode modes (H.264, CRF 18).
 
-## 下载与安装
+## Features
 
-当前版本：**v1.0.2**。从 [Releases](https://github.com/chenxu0818/CXVideoCutter/releases) 下载对应平台产物（文件名均带版本号）：
+- Multi-segment selection: add segments with the In / Out buttons or by dragging on the timeline. Supports frame-step, 1-second and 30-second seeking. Timeline dragging creates segments of at least 60 seconds (other selection methods are not restricted) to avoid accidental picks.
+- Frame strip: the number of preview frames adapts to the window size; frames are extracted in batches and cached, and clicking a frame seeks to it.
+- Volume control: preview playback supports volume adjustment and mute.
+- Fixed layout: the video preview fills the available height, the frame strip can be collapsed to enlarge the video area, the right panel is fixed at 280px, and there is no horizontal drag handle between the panels.
+- Playback controls: play / pause, stop and mute are icon-only buttons (no text), following the CXPurePlayer design.
+- Lossless export: at original resolution the video, audio and subtitle streams are copied without re-encoding — the fastest option.
+- Output file: specify the full output path (with a default filename) in the export settings and rename it before exporting; multi-segment exports append a segment number to the filename.
+- Re-encode export: 720p / 1080p / 4K use libx264 for video while audio stays copied.
+- Export modes: export segments as separate files, or process them and merge into one file.
+- Container format: keep the source format or choose MKV / MP4.
+- Track management: shows video, audio, subtitle and attachment tracks from the main video with export checkboxes; supports adding external audio / subtitle tracks.
+- Chapter management: add chapters at time points and export them as FFmetadata; chapter times are remapped when merging.
+- Drag and drop: drop a video onto the window to open it; audio / subtitle files dropped at the same time are added as external tracks.
+- Trackpad gestures: on macOS, pinch to zoom the timeline and two-finger swipe to scrub / seek; the progress and volume sliders also support two-finger swipes.
+- Adaptive UI scaling: explicit DPI awareness and a unified Metrics size source. Auto mode picks a tier from the screen's shorter logical side, manual mode allows 80%–200% fine tuning, changes apply immediately and the window resizes proportionally. The volume slider keeps its fixed size.
+- Languages: Simplified Chinese, Traditional Chinese and English, applied instantly.
+- Themes: 7 color schemes, including "Tech Blue" based on the Element Plus palette.
+- Persistent settings: output directory, language, theme and the segment-overlap setting are stored locally in `settings.ini`.
+- Logging: daily logs under `log/YYYY-MM-DD.log` record export commands, FFmpeg output and errors.
+- Safe cancellation: export can be cancelled; the FFmpeg process tree is terminated and temporary files are cleaned up.
+- Log management: the Log menu lists logs by date and shows their contents, with automatic cleanup of logs older than 30 days.
+- Taskbar progress: on Windows, export progress is shown on the taskbar icon and reset automatically on failure / cancellation.
 
-| 平台 | 文件 | 说明 |
-| --- | --- | --- |
-| Windows x64 | `CXVideoCutter-v1.0.2-win-x64.exe` | 适用于 64 位 Windows |
-| Windows ARM64 | `CXVideoCutter-v1.0.2-win-arm64.exe` | 适用于 ARM64 Windows 设备 |
-| macOS Apple Silicon | `CXVideoCutter-v1.0.2-macos-arm64.zip` | 解压得到 `CXVideoCutter.app` |
+## Download and install
 
-macOS 首次打开时，如被 Gatekeeper 拦截，可右键 `.app` 选择“打开”，或在“系统设置 → 隐私与安全性”中允许。发布包已做 ad-hoc 签名，面向他人分发时仍需按 Apple 要求公证。
+Current version: **v1.0.3**. Download the build for your platform from [Releases](https://github.com/chenxu0818/CXVideoCutter/releases) (all filenames include the version number):
 
-## 快速开始
+| Platform              | File                                     | Notes                          |
+| ------------------- | -------------------------------------- | ---------------------------- |
+| Windows x64         | `CXVideoCutter-v1.0.3-win-x64.exe`     | For 64-bit Windows             |
+| Windows ARM64       | `CXVideoCutter-v1.0.3-win-arm64.exe`   | For ARM64 Windows devices      |
+| macOS Apple Silicon | `CXVideoCutter-v1.0.3-macos-arm64.zip` | Unzip to get `CXVideoCutter.app` |
 
-1. 打开 CXVideoCutter，点击右上角“导出”按钮旁的文件菜单或“打开视频…”。
-2. 在预览区下方使用“逐帧 / 1 秒 / 30 秒”定位，或点击时间轴选择起止点。
-3. 点击“设为起点 (I)”和“设为终点 (O)”，再点击“添加片段”；也可直接在时间轴上拖拽选择。
-4. 在右侧检查片段列表、勾选需要导出的轨道，必要时添加章节或外部音轨/字幕。
-5. 打开“导出设置”，选择导出方式、分辨率、格式和输出目录，点击“开始导出”。
+On macOS, if Gatekeeper blocks the first launch, right-click the `.app` and choose Open, or allow it in System Settings → Privacy & Security. The release bundle is ad-hoc signed; notarization is still required for distribution to others.
 
-## 功能说明
+## Quick start
 
-### 选段与时间轴
+1. Launch CXVideoCutter and open a video from the File menu or the "Open Video" button in the toolbar.
+2. Use the Frame / 1 s / 30 s step controls below the preview, or click on the timeline to position the playhead.
+3. Click "Set In (I)" and "Set Out (O)", then "Add Segment"; you can also drag directly on the timeline.
+4. Check the segment list on the right, select the tracks to export, and add chapters or external audio / subtitles if needed.
+5. Open Export Settings, choose export mode, resolution and format, confirm or change the output filename, then click "Start Export".
 
-- 时间轴支持单击定位、拖拽选择片段（至少 5 秒）、`Ctrl + 滚轮` 缩放；触控板双指捏合也可缩放，双指左右滑动可快进/定位。
-- 视频文件可直接拖入窗口打开；进度条和音量条支持触控板双指滑动调节。
-- 右侧“已选片段”显示首帧缩略图、起止时间、时长，可重新定位或删除。
-- 设置中可关闭“允许片段重叠”，避免重复或交叠添加同一时间段。
+## Details
 
-### 轨道与章节
+### Segments and timeline
 
-- 主视频自带轨道不可物理移除，只能取消勾选；取消勾选后不会参与导出。
-- 外部音轨/字幕以追加输入方式与主视频一起导出。
-- 章节按时间点管理，增删后自动重编号为“章节 1 / 章节 2 …”；同一时间点只允许一个章节。
+- The timeline supports single-click seeking, drag-to-select (at least 60 seconds) and `Ctrl + scroll` to zoom; trackpad pinch also zooms, and two-finger swipe scrubs / seeks.
+- Videos can be dropped onto the window; the progress and volume sliders support trackpad two-finger swipes.
+- The "Selected Segments" panel on the right shows the first-frame thumbnail, in / out times and duration; segments can be repositioned or deleted.
+- Disable "Allow Segment Overlap" in Settings to prevent adding overlapping time ranges.
 
-### 导出
+### Tracks and chapters
 
-- 原分辨率：视频流直接复制，画质无损；字幕在 MP4 中转为 `mov_text`，其他容器保持复制。
-- 重编码分辨率：视频使用 `libx264 -preset medium -crf 18 -pix_fmt yuv420p`，音频保持复制。
-- 合并导出会先生成各片段临时文件，再用 concat 清单合并，并写入重映射后的章节。
-- 导出期间设置项会被锁定，避免任务执行中参数被修改。
+- Tracks from the main video cannot be physically removed — only unchecked; unchecked tracks are excluded from export.
+- External audio / subtitle tracks are exported together with the main video as additional inputs.
+- Chapters are managed by time point and automatically renumbered as "Chapter 1 / Chapter 2 …" after edits; only one chapter is allowed per time point.
 
-### 设置
+### Export
 
-- 视频保存目录：Windows 默认在程序目录 `output`，macOS 默认在 `~/Movies/CXVideoCutter`。
-- 界面语言：简中 / 繁中 / English。
-- 主题：7 套配色，其中“科技蓝”参考 Element Plus 主色板设计。
-- 允许片段重叠：默认开启；关闭后新增片段不能与已有片段交叠。
+- Original resolution: the video stream is copied with no quality loss; subtitles are converted to `mov_text` in MP4 and kept as-is in other containers.
+- Re-encode resolution: video uses `libx264 -preset medium -crf 18 -pix_fmt yuv420p`, audio stays copied.
+- Merge export first writes temporary files for each segment, then combines them with a concat list and writes remapped chapters.
+- Export settings are locked during export so parameters cannot be changed mid-task.
 
-## 界面截图
+### Settings
 
-主界面（简体中文）：打开视频后，顶部为菜单栏与“打开视频 / 导出”按钮；左侧自上而下为视频预览区、帧预览条、播放控制（播放/停止、进度、精确定位）、起止点设置与多段时间轴；右侧为已选片段、轨道管理与章节面板。
+- Video output directory: defaults to the program's `output` folder on Windows and `~/Movies/CXVideoCutter` on macOS.
+- UI language: Simplified Chinese / Traditional Chinese / English.
+- Themes: 7 color schemes; "Tech Blue" is based on the Element Plus palette.
+- Allow segment overlap: enabled by default; when disabled, new segments cannot overlap existing ones.
 
-![主界面](docs/images/01-main-window.png)
+## Screenshots
 
-多段选择：已选片段展示首帧缩略图、起止时间与时长。
+Main window (English): after opening a video, the menu bar and the "Open Video / Export" buttons are at the top; the left side contains the video preview, frame strip, playback controls (play / stop, progress, precise seeking), in / out point setup and the multi-segment timeline; the right side contains selected segments, track management and chapters.
 
-![多段选择](docs/images/02-segments.png)
+![Main window](docs/images/01-main-window-en.png)
 
-轨道管理与章节：可勾选参与导出的轨道，并按时间点管理章节。
+## Run from source
 
-![轨道管理与章节](docs/images/03-tracks-chapters.png)
-
-导出设置：导出方式、分辨率、格式与输出目录。
-
-![导出设置](docs/images/04-export-settings.png)
-
-设置：界面语言、主题、片段重叠策略与输出目录。
-
-![设置与主题](docs/images/05-settings-theme.png)
-
-## 从源码运行
-
-需要 Python 3.10 或更高版本。
+Requires Python 3.10 or later.
 
 ```bash
 python -m pip install -r requirements.txt
 ```
 
-将 `ffmpeg` / `ffprobe` 加入 `PATH`，或放到项目可识别目录（打包后也可放在 EXE 同目录），然后运行：
+Add `ffmpeg` / `ffprobe` to `PATH`, or place them in a recognized project directory (in packaged builds they can also sit next to the EXE), then run:
 
 ```bash
 python main.py
 ```
 
-源码模式下配置与日志写入项目根目录：`settings.ini`、`log/`。
+In source mode, settings and logs are written to the project root: `settings.ini` and `log/`.
 
-## 构建
+## Build
 
-CI 会在推送到 `main` 时自动构建三个平台并发布 Release，配置见 `.github/workflows/build-macos.yml`。
+CI builds all three platforms on pushes to `main` and publishes a Release; see `.github/workflows/build-macos.yml`.
 
-本地构建：
+Local builds:
 
-- Windows x64：参考工作流中的 PyInstaller 命令，依赖 `build_tools/ffmpeg-install/bin/` 下的 FFmpeg。
-- Windows ARM64：运行 `build_tools/arm64/prepare_assets.py` 与 `build_tools/arm64/build_arm64_exe.py`。
-- macOS Apple Silicon：运行 `bash build_tools/macos/build_macos_app.sh`，脚本会自动准备 Python 3.10+ 虚拟环境、下载 arm64 FFmpeg 并生成 `.app`。
+- Windows x64: follow the PyInstaller command in the workflow; requires FFmpeg under `build_tools/ffmpeg-install/bin/`.
+- Windows ARM64: run `build_tools/arm64/prepare_assets.py` and `build_tools/arm64/build_arm64_exe.py`.
+- macOS Apple Silicon: run `bash build_tools/macos/build_macos_app.sh`; the script prepares a Python 3.10+ virtual environment, downloads arm64 FFmpeg and produces the `.app` bundle.
 
-## 项目结构
+## Project structure
 
 ```text
 CXVideoCutter/
-├── main.py                     # 程序入口
+├── main.py                     # Program entry point
 ├── app/
-│   ├── core/                   # 数据模型、FFmpeg 封装、导出、配置、i18n、主题、日志
-│   ├── ui/                     # 主窗口、时间轴、帧预览、轨道、导出、设置等界面
-│   └── resources/              # 应用图标
-├── build_tools/                # FFmpeg 构建脚本、Windows x64/ARM64 与 macOS 打包脚本
-├── docs/images/                # README 界面截图
-├── .github/workflows/          # 三平台构建与 Release 工作流
-├── LICENSE                     # GPL-3.0-or-later 许可证全文
-├── THIRD_PARTY_NOTICES.md      # 第三方二进制许可说明
-└── README.md
+│   ├── core/                   # Data models, FFmpeg wrapper, export, settings, i18n, themes, logging
+│   ├── ui/                     # Main window, timeline, frame strip, tracks, export, settings UI
+│   └── resources/              # App icon
+├── build_tools/                # FFmpeg build scripts, Windows x64/ARM64 and macOS packaging
+├── docs/images/                # README screenshots
+├── .github/workflows/          # Three-platform build and Release workflow
+├── LICENSE                     # GPL-3.0-or-later license text
+├── THIRD_PARTY_NOTICES.md      # Third-party binary license notes
+├── README.md                   # English README (default)
+└── README.zh-CN.md             # Simplified Chinese README
 ```
 
-## 许可与第三方组件
+## License and third-party components
 
-本项目采用 [GPL-3.0-or-later](LICENSE) 许可证。源码中附带的 FFmpeg / x264 预编译二进制以 GPLv3 兼容方式编译，分发时请遵守 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) 中的要求。
+This project is licensed under [GPL-3.0-or-later](LICENSE). The bundled FFmpeg / x264 binaries are built in a GPLv3-compatible way; when redistributing, follow [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
-本项目使用的主要第三方组件：
+Main third-party components:
 
-- [FFmpeg](https://ffmpeg.org/) — 音视频处理核心
-- [PySide6 / Qt](https://doc.qt.io/qtforpython/) — 图形界面
-- [PyInstaller](https://pyinstaller.org/) — 单文件打包
+- [FFmpeg](https://ffmpeg.org/) — audio / video processing core
+- [PySide6 / Qt](https://doc.qt.io/qtforpython/) — graphical interface
+- [PyInstaller](https://pyinstaller.org/) — single-file packaging
 
-## 贡献
+## Contributing
 
-欢迎通过 Issue 反馈问题或提交 PR。提交前请确保代码在对应平台可运行，并尽量附上复现步骤或日志。
+Issues and pull requests are welcome. Before submitting, make sure the code runs on the target platform, and include reproduction steps or logs where possible.

@@ -195,6 +195,14 @@ TRANSLATIONS = {
         "音量": "音量",
         "时间轴（单击定位，拖拽选择片段，Ctrl+滚轮或双指捏合缩放，双指滑动快进）":
             "時間軸（按一下定位，拖曳選取片段，Ctrl+滾輪或雙指捏合縮放，雙指滑動快進）",
+        "播放": "播放",
+        "暂停": "暫停",
+        "停止": "停止",
+        "浏览": "瀏覽",
+        "输出文件": "輸出檔案",
+        "选择输出文件": "選擇輸出檔案",
+        "收起帧预览": "收起幀預覽",
+        "展开帧预览": "展開幀預覽",
     },
     "en": {
         "CXVideoCutter - 无损视频剪辑": "CXVideoCutter - Lossless Video Cutter",
@@ -371,6 +379,14 @@ TRANSLATIONS = {
         "音量": "Volume",
         "时间轴（单击定位，拖拽选择片段，Ctrl+滚轮或双指捏合缩放，双指滑动快进）":
             "Timeline (click to seek, drag to select, pinch or Ctrl+wheel to zoom, two-finger swipe to skip)",
+        "播放": "Play",
+        "暂停": "Pause",
+        "停止": "Stop",
+        "浏览": "Browse",
+        "输出文件": "Output file",
+        "选择输出文件": "Choose output file",
+        "收起帧预览": "Collapse frame preview",
+        "展开帧预览": "Expand frame preview",
     },
 }
 

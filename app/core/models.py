@@ -103,7 +103,8 @@ class ExportSettings:
     mode: str = "merge"              # merge=合并导出 / separate=多段分别导出
     resolution: str = "original"     # original / 720p / 1080p / 4k
     container: str = "original"      # original / mkv / mp4
-    output_dir: str = ""
+    output_dir: str = ""             # 兼容旧设置：默认保存目录
+    output_file: str = ""            # 完整的输出文件路径（含文件名），为空时回退到目录+默认名
 
     RESOLUTION_HEIGHTS = {
         "original": 0,
