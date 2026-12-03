@@ -49,13 +49,13 @@ echo "Virtual env Python: $($PY --version 2>&1)"
 $PY -m pip install --upgrade pip
 $PY -m pip install "PySide6>=6.7,<7" "pyinstaller>=6.5,<7"
 
-# 2) 下载 Apple Silicon 版静态 ffmpeg / ffprobe（约 28MB 各）
-# osxexperts 偶尔返回 429，带退避重试，避免 CI 因限流整体失败
+# 2) 下载 Apple Silicon 版静态 ffmpeg / ffprobe
+# 使用 GitHub Releases 上的静态二进制：URL 稳定、CI 下载快，避免原下载站限流/404
 download_ffmpeg_asset() {
   url="$1"
   out="$2"
   attempt=1
-  while [ "$attempt" -le 6 ]; do
+  while [ "$attempt" -le 5 ]; do
     if curl -L --fail --retry 2 --retry-all-errors --retry-delay 5 \
       -A "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)" \
       -o "$out" "$url"; then
@@ -70,28 +70,16 @@ download_ffmpeg_asset() {
 
 FF_DIR="$ROOT/build_tools/macos/ffmpeg"
 mkdir -p "$FF_DIR"
+FF_BASE="https://github.com/mallory-scotton/ff-static-binaries/releases/download/v7.0.2"
 if [ ! -x "$FF_DIR/ffmpeg" ]; then
   echo "下载 ffmpeg (Apple Silicon) ..."
-  download_ffmpeg_asset \
-    "https://ffmpeg.martin-riedl.de/redirect/latest/macos/arm64/snapshot/ffmpeg.zip" \
-    "$FF_DIR/ffmpeg-arm64.zip"
-  unzip -o "$FF_DIR/ffmpeg-arm64.zip" -d "$FF_DIR"
+  download_ffmpeg_asset "$FF_BASE/ffmpeg-darwin-arm64" "$FF_DIR/ffmpeg"
 fi
 if [ ! -x "$FF_DIR/ffprobe" ]; then
   echo "下载 ffprobe (Apple Silicon) ..."
-  download_ffmpeg_asset \
-    "https://ffmpeg.martin-riedl.de/redirect/latest/macos/arm64/snapshot/ffprobe.zip" \
-    "$FF_DIR/ffprobe-arm64.zip"
-  unzip -o "$FF_DIR/ffprobe-arm64.zip" -d "$FF_DIR"
+  download_ffmpeg_asset "$FF_BASE/ffprobe-darwin-arm64" "$FF_DIR/ffprobe"
 fi
-# 解压后的文件名可能是 ffmpeg / ffmpeg-arm64 等，统一改名并赋予执行权限
-for pair in "ffmpeg" "ffprobe"; do
-  found="$(find "$FF_DIR" -maxdepth 1 -type f -iname "${pair}*" | head -1 || true)"
-  if [ -n "$found" ] && [ "$found" != "$FF_DIR/$pair" ]; then
-    mv -f "$found" "$FF_DIR/$pair"
-  fi
-  chmod +x "$FF_DIR/$pair"
-done
+chmod +x "$FF_DIR/ffmpeg" "$FF_DIR/ffprobe"
 # 去掉隔离属性并 ad-hoc 签名，避免 macOS Gatekeeper 拦截
 xattr -dr com.apple.quarantine "$FF_DIR" 2>/dev/null || true
 codesign -s - --force "$FF_DIR/ffmpeg" 2>/dev/null || true
