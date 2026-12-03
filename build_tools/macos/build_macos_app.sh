@@ -50,18 +50,36 @@ $PY -m pip install --upgrade pip
 $PY -m pip install "PySide6>=6.7,<7" "pyinstaller>=6.5,<7"
 
 # 2) 下载 Apple Silicon 版静态 ffmpeg / ffprobe（约 28MB 各）
+# osxexperts 偶尔返回 429，带退避重试，避免 CI 因限流整体失败
+download_ffmpeg_asset() {
+  url="$1"
+  out="$2"
+  attempt=1
+  while [ "$attempt" -le 6 ]; do
+    if curl -L --fail --retry 2 --retry-all-errors --retry-delay 5 \
+      -A "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)" \
+      -o "$out" "$url"; then
+      return 0
+    fi
+    echo "下载失败（第 $attempt 次），15 秒后重试: $url"
+    attempt=$((attempt + 1))
+    sleep 15
+  done
+  return 1
+}
+
 FF_DIR="$ROOT/build_tools/macos/ffmpeg"
 mkdir -p "$FF_DIR"
 if [ ! -x "$FF_DIR/ffmpeg" ]; then
   echo "下载 ffmpeg (Apple Silicon) ..."
-  curl -L --fail --retry 3 -o "$FF_DIR/ffmpeg902arm.zip" \
-    "https://www.osxexperts.net/ffmpeg902arm.zip"
+  download_ffmpeg_asset "https://www.osxexperts.net/ffmpeg902arm.zip" \
+    "$FF_DIR/ffmpeg902arm.zip"
   unzip -o "$FF_DIR/ffmpeg902arm.zip" -d "$FF_DIR"
 fi
 if [ ! -x "$FF_DIR/ffprobe" ]; then
   echo "下载 ffprobe (Apple Silicon) ..."
-  curl -L --fail --retry 3 -o "$FF_DIR/ffprobe902arm.zip" \
-    "https://www.osxexperts.net/ffprobe902arm.zip"
+  download_ffmpeg_asset "https://www.osxexperts.net/ffprobe902arm.zip" \
+    "$FF_DIR/ffprobe902arm.zip"
   unzip -o "$FF_DIR/ffprobe902arm.zip" -d "$FF_DIR"
 fi
 # 解压后的文件名可能是 ffmpeg / ffmpeg-arm64 等，统一改名并赋予执行权限
