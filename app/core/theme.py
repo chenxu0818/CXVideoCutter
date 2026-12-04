@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import tempfile
+from pathlib import Path
 
 from .ui_scale import scale_stylesheet
 
@@ -185,7 +186,7 @@ def build_stylesheet(code: str | None = None) -> str:
     star_css = ""
     if THEMES[key].get("starfield"):
         try:
-            url = _starfield_image().replace("\\", "/")
+            url = Path(_starfield_image()).as_posix()
             star_css = f"\n    QWidget {{ background-image: url('{url}'); background-repeat: repeat; }}"
         except Exception:
             star_css = ""  # 背景生成失败时退回纯色星空底色
@@ -212,7 +213,7 @@ def build_stylesheet(code: str | None = None) -> str:
     QTreeWidget::indicator:checked {{ background: {p['accent']}; border-color: {p['accent_hover']}; }}
     QTreeWidget::indicator:unchecked:hover {{ border-color: {p['accent']}; }}
     QSlider::groove:horizontal {{ background: {p['border']}; height: 4px; border-radius: 2px; }}
-    QSlider::handle:horizontal {{ background: {p['accent']}; width: 12px; margin: -4px 0; border-radius: 6px; }}
+    QSlider::handle:horizontal {{ background: {p['accent']}; width: 12px; height: 12px; margin: -4px 0; border-radius: 6px; border: none; }}
     QTreeWidget, QListWidget {{ background: {p['panel']}; border: 1px solid {p['border']}; border-radius: 5px; }}
     QTreeWidget::item, QListWidget::item {{ padding: 3px; }}
     QHeaderView::section {{ background: {p['panel_alt']}; color: {p['text_soft']}; border: none; padding: 4px; }}
@@ -251,9 +252,13 @@ def apply_theme(app, code: str, ui_metrics=None) -> None:
     set_theme(code)
     p = palette()
     # 音量条保持设计时的固定尺寸，不随界面缩放变大。
+    # 进度条与音量条使用同一套 ID 选择器规则：macOS 原生样式下通用
+    # QSlider::handle 规则可能不生效，显式 ID 规则保证滑块是圆形。
     volume_fixed = f"""
 QSlider#volumeSlider::groove:horizontal {{ background: {p['border']}; height: 4px; border-radius: 2px; }}
-QSlider#volumeSlider::handle:horizontal {{ background: {p['accent']}; width: 12px; margin: -4px 0; border-radius: 6px; }}
+QSlider#volumeSlider::handle:horizontal {{ background: {p['accent']}; width: 12px; height: 12px; margin: -4px 0; border-radius: 6px; border: none; }}
+QSlider#positionSlider::groove:horizontal {{ background: {p['border']}; height: 4px; border-radius: 2px; }}
+QSlider#positionSlider::handle:horizontal {{ background: {p['accent']}; width: 12px; height: 12px; margin: -4px 0; border-radius: 6px; border: none; }}
 """
     # scale_stylesheet 读取 ui_scale 的全局 Metrics；ui_metrics 参数仅为
     # 与 CXPurePlayer 风格的调用保持一致，真正的尺寸源是全局单例。

@@ -72,6 +72,26 @@ def _draw(painter: QPainter, name: str, size: int, color: QColor) -> None:
     elif name == "chevron_down":
         painter.drawLine(c - s * 0.24, c - s * 0.10, c, c + s * 0.16)
         painter.drawLine(c, c + s * 0.16, c + s * 0.24, c - s * 0.10)
+    elif name in ("zoom_in", "zoom_out"):
+        # 放大镜：圆形镜片 + 右下手柄，镜片内为 + / −
+        mx, my, r = c - s * 0.07, c - s * 0.07, s * 0.23
+        painter.drawEllipse(QPointF(mx, my), r, r)
+        painter.drawLine(mx + r * 0.7, my + r * 0.7,
+                         mx + r * 1.30, my + r * 1.30)
+        arm = s * 0.10
+        painter.drawLine(mx - arm, my, mx + arm, my)
+        if name == "zoom_in":
+            painter.drawLine(mx, my - arm, mx, my + arm)
+    elif name in ("timeline_hide", "timeline_show"):
+        # 时间轴面板：上方矩形表示区域，下方箭头表示收起 / 展开
+        painter.drawRoundedRect(c - s * 0.33, c - s * 0.32, s * 0.66, s * 0.36,
+                                s * 0.04, s * 0.04)
+        if name == "timeline_hide":
+            painter.drawLine(c - s * 0.17, c + s * 0.20, c, c + s * 0.37)
+            painter.drawLine(c, c + s * 0.37, c + s * 0.17, c + s * 0.20)
+        else:
+            painter.drawLine(c - s * 0.17, c + s * 0.37, c, c + s * 0.20)
+            painter.drawLine(c, c + s * 0.20, c + s * 0.17, c + s * 0.37)
     else:
         painter.drawEllipse(c, c, s * 0.36, s * 0.36)
 

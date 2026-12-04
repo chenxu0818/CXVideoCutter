@@ -27,6 +27,8 @@
 - 拖入打开：把视频文件直接拖到窗口即可打开；同时拖入的音频/字幕会自动添加为外部轨道。
 - 触控板手势：Mac 上双指捏合缩放时间轴、双指左右滑动快进/定位；进度条与音量条支持双指滑动调节。
 - 分辨率自适应：显式声明 DPI 感知并统一走 Metrics 尺寸源；自动档按屏幕逻辑分辨率较短边分档，手动档可在 80%–200% 精细调整，缩放后立即生效、窗口等比调整；音量条保持固定大小不受缩放影响。
+- 面板折叠：时间轴可通过放大按钮右侧的图标按钮收起，帧预览条从自身右上角收起；腾出的空间由视频预览区自动填充。缩放与折叠按钮使用纯图标并带随语言切换的提示，菜单文案不再带省略号。
+- 跨平台路径：macOS / Linux 下会把盘符与反斜杠形式的 Windows 路径转成系统原生路径，覆盖设置、拖入文件与输出路径。
 - 多语言：简体中文、繁体中文、English，切换后立即生效。
 - 多主题：默认深色、深空蓝、霓虹紫、极光绿、赛博橙、科技蓝、星空科技。
 - 设置持久化：输出目录、语言、主题、是否允许片段重叠保存在本地 `settings.ini`。
@@ -37,13 +39,13 @@
 
 ## 下载与安装
 
-当前版本：**v1.0.3**。从 [Releases](https://github.com/chenxu0818/CXVideoCutter/releases) 下载对应平台产物（文件名均带版本号）：
+当前版本：**v1.0.4**。从 [Releases](https://github.com/chenxu0818/CXVideoCutter/releases) 下载对应平台产物（文件名均带版本号）：
 
 | 平台                  | 文件                                     | 说明                       |
 | ------------------- | -------------------------------------- | ------------------------ |
-| Windows x64         | `CXVideoCutter-v1.0.3-win-x64.exe`     | 适用于 64 位 Windows         |
-| Windows ARM64       | `CXVideoCutter-v1.0.3-win-arm64.exe`   | 适用于 ARM64 Windows 设备     |
-| macOS Apple Silicon | `CXVideoCutter-v1.0.3-macos-arm64.zip` | 解压得到 `CXVideoCutter.app` |
+| Windows x64         | `CXVideoCutter-v1.0.4-win-x64.exe`     | 适用于 64 位 Windows         |
+| Windows ARM64       | `CXVideoCutter-v1.0.4-win-arm64.exe`   | 适用于 ARM64 Windows 设备     |
+| macOS Apple Silicon | `CXVideoCutter-v1.0.4-macos-arm64.zip` | 解压得到 `CXVideoCutter.app` |
 
 macOS 首次打开时，如被 Gatekeeper 拦截，可右键 `.app` 选择“打开”，或在“系统设置 → 隐私与安全性”中允许。发布包已做 ad-hoc 签名，面向他人分发时仍需按 Apple 要求公证。
 

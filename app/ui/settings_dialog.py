@@ -9,6 +9,7 @@ from PySide6.QtWidgets import (
 )
 
 from ..core.i18n import LANGUAGES, tr
+from ..core.paths import native_path
 from ..core.theme import THEME_CHOICES
 from ..core.ui_scale import AUTO, MANUAL, ui_px
 from .app_icon import app_icon
@@ -21,7 +22,7 @@ class SettingsDialog(QDialog):
         parent=None,
     ):
         super().__init__(parent)
-        self.setWindowTitle(tr("设置…"))
+        self.setWindowTitle(tr("设置"))
         self.setWindowIcon(app_icon())
         self.setMinimumWidth(ui_px(520))
 
@@ -88,7 +89,7 @@ class SettingsDialog(QDialog):
         dir_widget = QWidget()
         dir_widget.setLayout(QHBoxLayout())
         dir_widget.layout().setContentsMargins(0, 0, 0, 0)
-        self.edit_dir = QLineEdit(output_dir)
+        self.edit_dir = QLineEdit(native_path(output_dir))
         self.btn_browse = QPushButton(tr("浏览"))
         self.btn_browse.clicked.connect(self._browse)
         dir_widget.layout().addWidget(self.edit_dir, 1)
@@ -115,12 +116,12 @@ class SettingsDialog(QDialog):
         self.btn_cancel = self.btn_box.button(QDialogButtonBox.StandardButton.Cancel)
         self._retranslate_buttons()
 
-        self.default_dir = output_dir
+        self.default_dir = native_path(output_dir)
 
     def _browse(self) -> None:
         path = QFileDialog.getExistingDirectory(self, tr("选择输出目录"), self.edit_dir.text())
         if path:
-            self.edit_dir.setText(path)
+            self.edit_dir.setText(native_path(path))
 
     def _restore(self) -> None:
         self.edit_dir.setText(self.default_dir)
@@ -132,7 +133,7 @@ class SettingsDialog(QDialog):
 
     def values(self) -> tuple[str, str, str, bool, str, int]:
         return (
-            self.edit_dir.text().strip(),
+            native_path(self.edit_dir.text().strip()),
             self.combo_lang.currentData(),
             self.combo_theme.currentData(),
             self.chk_allow_overlap.isChecked(),
@@ -145,7 +146,7 @@ class SettingsDialog(QDialog):
         self.btn_cancel.setText(tr("取消"))
 
     def retranslate(self) -> None:
-        self.setWindowTitle(tr("设置…"))
+        self.setWindowTitle(tr("设置"))
         self.label_lang.setText(tr("界面语言"))
         self.label_theme.setText(tr("主题"))
         self.label_scale.setText(tr("界面缩放"))

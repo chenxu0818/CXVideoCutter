@@ -27,6 +27,8 @@ A cross-platform video editing tool built on FFmpeg and PySide6. It focuses on l
 - Drag and drop: drop a video onto the window to open it; audio / subtitle files dropped at the same time are added as external tracks.
 - Trackpad gestures: on macOS, pinch to zoom the timeline and two-finger swipe to scrub / seek; the progress and volume sliders also support two-finger swipes.
 - Adaptive UI scaling: explicit DPI awareness and a unified Metrics size source. Auto mode picks a tier from the screen's shorter logical side, manual mode allows 80%–200% fine tuning, changes apply immediately and the window resizes proportionally. The volume slider keeps its fixed size.
+- Collapsible panels: the timeline can be collapsed from the icon button next to Zoom In, and the frame strip folds from its own top-right corner; the video preview fills the freed space. The zoom and collapse controls are icon-only with language-aware tooltips, and menu labels have no trailing ellipsis.
+- Cross-platform paths: Windows-style paths (drive letters and backslashes) are normalized to native form on macOS / Linux, including settings, dragged files and output paths.
 - Languages: Simplified Chinese, Traditional Chinese and English, applied instantly.
 - Themes: 7 color schemes, including "Tech Blue" based on the Element Plus palette.
 - Persistent settings: output directory, language, theme and the segment-overlap setting are stored locally in `settings.ini`.
@@ -37,13 +39,13 @@ A cross-platform video editing tool built on FFmpeg and PySide6. It focuses on l
 
 ## Download and install
 
-Current version: **v1.0.3**. Download the build for your platform from [Releases](https://github.com/chenxu0818/CXVideoCutter/releases) (all filenames include the version number):
+Current version: **v1.0.4**. Download the build for your platform from [Releases](https://github.com/chenxu0818/CXVideoCutter/releases) (all filenames include the version number):
 
 | Platform              | File                                     | Notes                          |
 | ------------------- | -------------------------------------- | ---------------------------- |
-| Windows x64         | `CXVideoCutter-v1.0.3-win-x64.exe`     | For 64-bit Windows             |
-| Windows ARM64       | `CXVideoCutter-v1.0.3-win-arm64.exe`   | For ARM64 Windows devices      |
-| macOS Apple Silicon | `CXVideoCutter-v1.0.3-macos-arm64.zip` | Unzip to get `CXVideoCutter.app` |
+| Windows x64         | `CXVideoCutter-v1.0.4-win-x64.exe`     | For 64-bit Windows             |
+| Windows ARM64       | `CXVideoCutter-v1.0.4-win-arm64.exe`   | For ARM64 Windows devices      |
+| macOS Apple Silicon | `CXVideoCutter-v1.0.4-macos-arm64.zip` | Unzip to get `CXVideoCutter.app` |
 
 On macOS, if Gatekeeper blocks the first launch, right-click the `.app` and choose Open, or allow it in System Settings → Privacy & Security. The release bundle is ad-hoc signed; notarization is still required for distribution to others.
 

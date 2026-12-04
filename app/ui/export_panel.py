@@ -15,6 +15,7 @@ from PySide6.QtWidgets import (
 from ..core.ui_scale import ui_px
 from ..core.i18n import tr
 from ..core.models import ExportSettings
+from ..core.paths import native_path
 
 RES_LABELS = [
     "原分辨率（无损，不重编码）",
@@ -75,6 +76,7 @@ class ExportPanel(QWidget):
         self.edit_file = QLineEdit()
         self.edit_file.setPlaceholderText(tr("选择输出文件"))
         self.edit_file.textEdited.connect(lambda _: setattr(self, "_user_edited_file", True))
+        self.edit_file.editingFinished.connect(self._normalize_file_text)
         # 按钮文案不带省略号，宽度保持不变
         self.btn_browse = QPushButton(tr("浏览"))
         self.btn_browse.setFixedWidth(ui_px(64))
@@ -123,6 +125,14 @@ class ExportPanel(QWidget):
         self._update_settings()
 
     # ------------------------------------------------------------------
+    def _normalize_file_text(self) -> None:
+        """用户手输 Windows 风格路径时，失焦后转换为当前系统路径。"""
+        current = self.edit_file.text()
+        normalized = native_path(current)
+        if normalized != current:
+            self.edit_file.setText(normalized)
+        self._update_settings()
+
     def _browse(self) -> None:
         """选择/重命名输出文件；用户可直接在输入框里改文件名。"""
         current = self.edit_file.text().strip()
@@ -132,16 +142,18 @@ class ExportPanel(QWidget):
             f"{tr('所有文件 (*.*)')}",
         )
         if path:
-            self.edit_file.setText(path)
+            self.edit_file.setText(native_path(path))
             self._update_settings()
 
     def _update_settings(self, *args) -> None:
         self.settings.mode = "merge" if self.rb_merge.isChecked() else "separate"
         self.settings.resolution = ["original", "720p", "1080p", "4k"][self.combo_res.currentIndex()]
         self.settings.container = ["original", "mkv", "mp4"][self.combo_format.currentIndex()]
-        self.settings.output_file = self.edit_file.text().strip()
+        self.settings.output_file = native_path(self.edit_file.text().strip())
         if self.settings.output_file:
-            self.settings.output_dir = os.path.dirname(self.settings.output_file)
+            self.settings.output_dir = native_path(
+                os.path.dirname(self.settings.output_file)
+            )
         self.info.setText(tr("原分辨率将直接复制视频流，剪辑速度最快且画质无损。")
                           if self.settings.resolution == "original" else
                           tr("非原分辨率：视频流将使用 H.264 重新编码，音频保持复制。"))
@@ -167,6 +179,7 @@ class ExportPanel(QWidget):
 
     def setOutputDir(self, path: str) -> None:  # noqa: N802
         """更新默认保存目录；文件名保持不变，没有文件名时生成一个。"""
+        path = native_path(path)
         self._default_dir = path
         self.settings.output_dir = path
         self._refresh_default_file()
@@ -174,7 +187,7 @@ class ExportPanel(QWidget):
 
     def setSourcePath(self, video_path: str) -> None:  # noqa: N802
         """打开主视频后按其文件名生成默认输出文件。"""
-        self._source_path = video_path
+        self._source_path = native_path(video_path)
         self._refresh_default_file()
         self._update_settings()
 
@@ -194,7 +207,7 @@ class ExportPanel(QWidget):
         """生成默认输出文件全路径；用户已经手改文件名时保留其输入。"""
         if self.edit_file.text().strip() and self._user_edited_file:
             return
-        directory = getattr(self, "_default_dir", "") or self.settings.output_dir
+        directory = native_path(getattr(self, "_default_dir", "") or self.settings.output_dir)
         if not directory:
             return
         if self._source_path:

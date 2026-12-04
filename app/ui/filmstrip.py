@@ -261,11 +261,38 @@ class FilmstripWidget(QWidget):
         super().__init__(parent)
         self.count = 0
         self._cells: List[_FilmCell] = []
+        self._toggle: QWidget | None = None
+        self._collapsed = False
         self._root = QHBoxLayout(self)
-        self._root.setContentsMargins(4, 2, 4, 2)
+        # 右侧预留折叠按钮的位置，按钮直接叠在帧区域右上角，不单开一行
+        self._root.setContentsMargins(4, 2, ui_px(38), 2)
         self._root.setSpacing(4)
         self.setFixedHeight(ui_px(98))
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+
+    # ------------------------------------------------------------------
+    # 折叠按钮（叠在右上角）
+    # ------------------------------------------------------------------
+    def set_toggle_button(self, button: QWidget) -> None:
+        self._toggle = button
+        button.setParent(self)
+        button.show()
+        self._place_toggle()
+
+    def _place_toggle(self) -> None:
+        if self._toggle is None:
+            return
+        x = max(0, self.width() - self._toggle.width() - ui_px(6))
+        self._toggle.move(x, ui_px(2))
+        self._toggle.raise_()
+
+    def setCollapsed(self, collapsed: bool) -> None:  # noqa: N802
+        """收起时只保留按钮所在的一窄条，视频区自动填充其余高度。"""
+        self._collapsed = bool(collapsed)
+        self.setFixedHeight(ui_px(26) if self._collapsed else ui_px(98))
+        for cell in self._cells:
+            cell.setVisible(not self._collapsed)
+        self._place_toggle()
 
     # ------------------------------------------------------------------
     # 自适应数量
@@ -273,6 +300,7 @@ class FilmstripWidget(QWidget):
     def resizeEvent(self, event) -> None:  # noqa: N802
         super().resizeEvent(event)
         self._ensure_count()
+        self._place_toggle()
 
     def _ensure_count(self) -> None:
         width = max(0, self.contentsRect().width())
@@ -293,6 +321,7 @@ class FilmstripWidget(QWidget):
         self._cells.clear()
         for i in range(count):
             cell = _FilmCell(self)
+            cell.setVisible(not self._collapsed)
             cell.clicked.connect(lambda _checked=False, idx=i: self._on_cell_clicked(idx))
             self._root.addWidget(cell, 1)
             self._cells.append(cell)

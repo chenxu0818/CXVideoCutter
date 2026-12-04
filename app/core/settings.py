@@ -7,6 +7,7 @@ import sys
 
 from PySide6.QtCore import QSettings
 
+from .paths import native_path
 from .theme import DEFAULT_THEME
 
 
@@ -48,10 +49,10 @@ class AppSettings:
 
     def output_dir(self) -> str:
         value = self._settings.value("output_dir", "", str)
-        return value or default_output_dir()
+        return native_path(value) or default_output_dir()
 
     def set_output_dir(self, path: str) -> None:
-        self._settings.setValue("output_dir", path)
+        self._settings.setValue("output_dir", native_path(path))
         self._settings.sync()
 
     def language(self) -> str:

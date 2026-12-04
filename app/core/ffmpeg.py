@@ -30,14 +30,23 @@ def _candidate_dirs() -> List[str]:
     # 打包后 EXE 所在目录（方便把 ffmpeg.exe / ffprobe.exe 放在旁边）
     dirs.append(os.path.join(os.path.dirname(os.path.abspath(sys.executable)), "ffmpeg"))
     dirs.append(os.path.dirname(os.path.abspath(sys.executable)))
-    # 常见安装位置
-    dirs.extend([
-        r"C:\ffmpeg\bin",
-        r"C:\ProgramData\chocolatey\bin",
-        r"C:\Program Files\ffmpeg\bin",
-        r"C:\tools\ffmpeg\bin",
-        r"C:\chenxu\tools\ffmpeg-5.1-full_build\bin",
-    ])
+    # 常见安装位置：只在对应平台加入，避免在 Mac 上搜 Windows 目录
+    if os.name == "nt":
+        dirs.extend([
+            r"C:\ffmpeg\bin",
+            r"C:\ProgramData\chocolatey\bin",
+            r"C:\Program Files\ffmpeg\bin",
+            r"C:\tools\ffmpeg\bin",
+            r"C:\chenxu\tools\ffmpeg-5.1-full_build\bin",
+        ])
+    elif sys.platform == "darwin":
+        dirs.extend([
+            "/opt/homebrew/bin",
+            "/usr/local/bin",
+            os.path.join(os.path.expanduser("~"), ".local", "bin"),
+        ])
+    else:
+        dirs.extend(["/usr/local/bin", "/usr/bin"])
     return [d for d in dirs if d and os.path.isdir(d)]
 
 

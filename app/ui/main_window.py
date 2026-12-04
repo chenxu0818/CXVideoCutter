@@ -22,6 +22,7 @@ from ..core.ffmpeg import format_time, probe_media, probe_version
 from ..core.i18n import set_language, tr
 from ..core.logger import cleanup_old_logs, log_error, log_info
 from ..core.models import Chapter, MediaSource, Segment
+from ..core.paths import native_path
 from ..core.settings import AppSettings, default_output_dir
 from ..core.taskbar_progress import TaskbarProgress
 from ..core.theme import apply_theme, palette
@@ -71,6 +72,7 @@ class MainWindow(QMainWindow):
         self._thumb_loader.thumb_ready.connect(self._on_thumb_ready)
         self._worker: ExportWorker | None = None
         self._updating_slider = False
+        self._timeline_collapsed = False
         self._step_labels: List[QLabel] = []
         self._preview_path = os.path.join(tempfile.gettempdir(), "cxvc_preview_frame.jpg")
         self._preview_time = -1.0
@@ -237,14 +239,14 @@ class MainWindow(QMainWindow):
     def _build_ui(self) -> None:
         # 菜单
         self.menu_file = self.menuBar().addMenu(tr("文件(&F)"))
-        self.act_open = QAction(tr("打开视频…"), self)
+        self.act_open = QAction(tr("打开视频"), self)
         self.act_open.setShortcut(QKeySequence("Ctrl+O"))
         self.act_open.triggered.connect(lambda: self.open_video())
         self.menu_file.addAction(self.act_open)
-        self.act_audio = QAction(tr("添加外部音轨…"), self)
+        self.act_audio = QAction(tr("添加外部音轨"), self)
         self.act_audio.triggered.connect(lambda: self.add_external("audio"))
         self.menu_file.addAction(self.act_audio)
-        self.act_sub = QAction(tr("添加外部字幕…"), self)
+        self.act_sub = QAction(tr("添加外部字幕"), self)
         self.act_sub.triggered.connect(lambda: self.add_external("subtitle"))
         self.menu_file.addAction(self.act_sub)
         self.menu_file.addSeparator()
@@ -261,12 +263,12 @@ class MainWindow(QMainWindow):
         self.menu_edit.addAction(self.act_clear)
 
         self.menu_settings = self.menuBar().addMenu(tr("设置(&S)"))
-        self.act_settings = QAction(tr("设置…"), self)
+        self.act_settings = QAction(tr("设置"), self)
         self.act_settings.triggered.connect(self.open_settings)
         self.menu_settings.addAction(self.act_settings)
 
         self.menu_log = self.menuBar().addMenu(tr("日志(&L)"))
-        self.act_logs = QAction(tr("查看日志…"), self)
+        self.act_logs = QAction(tr("查看日志"), self)
         self.act_logs.triggered.connect(self.open_logs)
         self.menu_log.addAction(self.act_logs)
 
@@ -322,18 +324,14 @@ class MainWindow(QMainWindow):
         controls_layout.setSpacing(2)
         left_layout.addWidget(controls, 0)
 
-        # 帧预览条（当前帧居中），带折叠按钮；折叠后视频区域自动填充
+        # 帧预览条：折叠按钮叠在帧区域右上角，不额外占用一行
         self._filmstrip_collapsed = False
-        strip_header = QHBoxLayout()
-        strip_header.setContentsMargins(0, 0, 0, 0)
-        strip_header.addStretch(1)
-        self.btn_filmstrip_toggle = QPushButton()
+        self.btn_filmstrip_toggle = QPushButton(self.filmstrip)
         self.btn_filmstrip_toggle.setObjectName("iconButton")
-        self.btn_filmstrip_toggle.setFixedSize(ui_px(34), ui_px(22))
+        self.btn_filmstrip_toggle.setFixedSize(ui_px(28), ui_px(22))
         self.btn_filmstrip_toggle.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_filmstrip_toggle.clicked.connect(self._toggle_filmstrip)
-        strip_header.addWidget(self.btn_filmstrip_toggle)
-        controls_layout.addLayout(strip_header)
+        self.filmstrip.set_toggle_button(self.btn_filmstrip_toggle)
         controls_layout.addWidget(self.filmstrip)
 
         # 播放控制：播放/暂停、停止、静音使用纯图标按钮（参考 CXPurePlayer）
@@ -347,6 +345,8 @@ class MainWindow(QMainWindow):
         self.btn_stop.setFixedSize(ui_px(34), ui_px(30))
         self.btn_stop.setCursor(Qt.CursorShape.PointingHandCursor)
         self.position_slider = GestureSlider(Qt.Orientation.Horizontal)
+        # 显式 objectName：macOS 原生样式下通用 QSlider 规则不保证生效
+        self.position_slider.setObjectName("positionSlider")
         self.time_label = QLabel("00:00:00.000 / 00:00:00.000")
         self.time_label.setMinimumWidth(ui_px(230))
         self.time_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
@@ -423,16 +423,23 @@ class MainWindow(QMainWindow):
         self.btn_add_seg.clicked.connect(lambda: self.add_segment(self.in_point, self.out_point))
         io_row.addWidget(self.btn_add_seg)
         io_row.addStretch(1)
-        self.btn_zoom_out = QPushButton(tr("缩小 −"))
-        self.btn_zoom_in = QPushButton(tr("放大 +"))
-        self.btn_zoom_out.setFixedWidth(ui_px(58))
-        self.btn_zoom_in.setFixedWidth(ui_px(58))
+        # 缩放与折叠按钮统一用纯图标，避免英文文案在固定宽度里被截断
+        self.btn_zoom_out = QPushButton()
+        self.btn_zoom_in = QPushButton()
+        self.btn_timeline_toggle = QPushButton()
+        for button in (self.btn_zoom_out, self.btn_zoom_in, self.btn_timeline_toggle):
+            button.setObjectName("iconButton")
+            button.setFixedSize(ui_px(34), ui_px(30))
+            button.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_zoom_in.clicked.connect(self.timeline.zoomIn)
         self.btn_zoom_out.clicked.connect(self.timeline.zoomOut)
+        self.btn_timeline_toggle.clicked.connect(self._toggle_timeline)
         io_row.addSpacing(16)
         io_row.addWidget(self.btn_zoom_out)
-        io_row.addSpacing(6)
+        io_row.addSpacing(2)
         io_row.addWidget(self.btn_zoom_in)
+        io_row.addSpacing(2)
+        io_row.addWidget(self.btn_timeline_toggle)
         controls_layout.addLayout(io_row)
 
         # 时间轴
@@ -542,12 +549,36 @@ class MainWindow(QMainWindow):
         )
 
     def _toggle_filmstrip(self) -> None:
-        """收起/展开帧预览条；收起后视频区域自动占满腾出的高度。"""
+        """收起/展开帧预览条；收起后只留按钮窄条，视频区域自动填充。"""
         self._filmstrip_collapsed = not self._filmstrip_collapsed
-        self.filmstrip.setVisible(not self._filmstrip_collapsed)
+        self.filmstrip.setCollapsed(self._filmstrip_collapsed)
         self._refresh_filmstrip_button()
         if not self._filmstrip_collapsed and self.sources:
             self._request_filmstrip()
+
+    def _refresh_timeline_buttons(self) -> None:
+        """时间轴缩放 / 折叠按钮统一使用图标，tooltip 随语言切换。"""
+        color = palette().get("text_soft", "#aab6cb")
+        size = QSize(ui_px(18), ui_px(18))
+        self.btn_zoom_out.setIcon(icon("zoom_out", color))
+        self.btn_zoom_out.setIconSize(size)
+        self.btn_zoom_out.setToolTip(tr("缩小时间轴"))
+        self.btn_zoom_in.setIcon(icon("zoom_in", color))
+        self.btn_zoom_in.setIconSize(size)
+        self.btn_zoom_in.setToolTip(tr("放大时间轴"))
+        self.btn_timeline_toggle.setIcon(
+            icon("timeline_show" if self._timeline_collapsed else "timeline_hide", color)
+        )
+        self.btn_timeline_toggle.setIconSize(size)
+        self.btn_timeline_toggle.setToolTip(
+            tr("展开时间轴") if self._timeline_collapsed else tr("收起时间轴")
+        )
+
+    def _toggle_timeline(self) -> None:
+        """折叠时间轴，视频预览区自动占满腾出的高度。"""
+        self._timeline_collapsed = not self._timeline_collapsed
+        self.timeline.setVisible(not self._timeline_collapsed)
+        self._refresh_timeline_buttons()
 
     # ------------------------------------------------------------------
     # 图标按钮（播放/暂停/停止/静音）
@@ -571,6 +602,7 @@ class MainWindow(QMainWindow):
     def _wire(self) -> None:
         self._refresh_playback_icons()
         self._refresh_filmstrip_button()
+        self._refresh_timeline_buttons()
         self.btn_play.clicked.connect(self.toggle_play)
         self.btn_stop.clicked.connect(self.stop)
         self.btn_mute.clicked.connect(self._toggle_mute)
@@ -636,7 +668,11 @@ class MainWindow(QMainWindow):
             super().dropEvent(event)
             return
         event.acceptProposedAction()
-        paths = [u.toLocalFile() for u in urls if u.isLocalFile() and os.path.isfile(u.toLocalFile())]
+        paths = [
+            native_path(u.toLocalFile())
+            for u in urls if u.isLocalFile()
+            and os.path.isfile(native_path(u.toLocalFile()))
+        ]
         if not paths:
             return
         # 第一个视频作为主视频；其余音频/字幕作为外部轨道添加
@@ -666,12 +702,13 @@ class MainWindow(QMainWindow):
     def open_video(self, path: str | None = None) -> None:
         if not path:
             path, _ = QFileDialog.getOpenFileName(
-                self, tr("打开视频…"), "",
+                self, tr("打开视频"), "",
                 f"{tr('视频文件 (*.mp4 *.mkv *.mov *.avi *.ts *.flv *.webm *.m4v)')};;"
                 f"{tr('所有文件 (*.*)')}",
             )
         if not path:
             return
+        path = native_path(path)
         log_info(f"打开视频: {path}")
         try:
             source = probe_media(path, 0)
@@ -923,7 +960,7 @@ class MainWindow(QMainWindow):
         else:
             filt = f"{tr('字幕文件 (*.srt *.ass *.ssa *.vtt)')};;{all_files}"
         path, _ = QFileDialog.getOpenFileName(
-            self, tr("添加外部音轨…") if kind == "audio" else tr("添加外部字幕…"), "", filt
+            self, tr("添加外部音轨") if kind == "audio" else tr("添加外部字幕"), "", filt
         )
         if path:
             self.add_external_path(kind, path)
@@ -932,6 +969,7 @@ class MainWindow(QMainWindow):
         if not self.sources:
             show_info(self, tr("提示"), tr("请先打开主视频"))
             return
+        path = native_path(path)
         wanted = "audio" if kind == "audio" else "subtitle"
         try:
             source = probe_media(path, len(self.sources))
@@ -1037,6 +1075,7 @@ class MainWindow(QMainWindow):
         rescale_widget_tree(self, new_scale / max(old_scale, 0.01))
         self._refresh_playback_icons()
         self._refresh_filmstrip_button()
+        self._refresh_timeline_buttons()
         self.segment_panel.fix_header_height()
         self._apply_pane_widths()
         if not self.isMaximized():
@@ -1141,14 +1180,14 @@ class MainWindow(QMainWindow):
         self.menu_settings.setTitle(tr("设置(&S)"))
         self.menu_log.setTitle(tr("日志(&L)"))
         self.menu_help.setTitle(tr("帮助(&H)"))
-        self.act_open.setText(tr("打开视频…"))
-        self.act_audio.setText(tr("添加外部音轨…"))
-        self.act_sub.setText(tr("添加外部字幕…"))
+        self.act_open.setText(tr("打开视频"))
+        self.act_audio.setText(tr("添加外部音轨"))
+        self.act_sub.setText(tr("添加外部字幕"))
         self.act_quit.setText(tr("退出"))
         self.act_add_seg.setText(tr("添加当前片段"))
         self.act_clear.setText(tr("清空所有片段"))
-        self.act_settings.setText(tr("设置…"))
-        self.act_logs.setText(tr("查看日志…"))
+        self.act_settings.setText(tr("设置"))
+        self.act_logs.setText(tr("查看日志"))
         self.act_about.setText(tr("关于"))
         self.btn_open.setText(tr("打开视频"))
         self.btn_export_top.setText(tr("导出"))
@@ -1167,8 +1206,8 @@ class MainWindow(QMainWindow):
         self.timeline.setToolTip(
             tr("时间轴（单击定位，拖拽选择片段，Ctrl+滚轮或双指捏合缩放，双指滑动快进）")
         )
-        self.btn_zoom_in.setText(tr("放大 +"))
-        self.btn_zoom_out.setText(tr("缩小 −"))
+        self._refresh_filmstrip_button()
+        self._refresh_timeline_buttons()
         self._act_play.setText(tr("播放/暂停"))
         self.segment_panel.retranslate()
         self.track_panel.retranslate()

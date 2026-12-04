@@ -16,6 +16,7 @@ from .ffmpeg import FFMPEG, format_time
 from .i18n import tr
 from .logger import log_error, log_info
 from .models import Chapter, ExportSettings, MediaSource, Segment, StreamInfo
+from .paths import ffconcat_path, native_path
 
 
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
@@ -175,8 +176,8 @@ def _run_ffmpeg(
 
 
 def _concat_line(path: str) -> str:
-    p = path.replace("\\", "/").replace("'", "'\\''")
-    return f"file '{p}'\n"
+    # 用跨平台清单转义：Windows 转 /，macOS 保留 POSIX 路径
+    return f"file '{ffconcat_path(path)}'\n"
 
 
 def remap_chapters(chapters: List[Chapter], segments: List[Segment]) -> List[Chapter]:
@@ -304,14 +305,16 @@ class ExportWorker(QThread):
             log_info(f"导出时间戳={stamp}")
 
             # 输出文件（含用户自定义文件名）优先；未指定时回退到输出目录 + 时间戳命名
-            output_file = self.settings.output_file.strip()
+            output_file = native_path(self.settings.output_file.strip())
             if output_file:
-                out_dir = os.path.dirname(output_file) or self.settings.output_dir
+                out_dir = native_path(os.path.dirname(output_file)) or native_path(
+                    self.settings.output_dir
+                )
                 out_stem, out_ext = os.path.splitext(os.path.basename(output_file))
                 if not out_stem:
                     out_stem = f"{stem}_{stamp}"
             else:
-                out_dir = self.settings.output_dir
+                out_dir = native_path(self.settings.output_dir)
                 out_stem = f"{stem}_{stamp}"
                 out_ext = ""
             if out_dir:
