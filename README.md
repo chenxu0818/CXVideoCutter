@@ -13,11 +13,11 @@ A cross-platform video editing tool built on FFmpeg and PySide6. It focuses on l
 ## Features
 
 - Multi-segment selection: add segments with the In / Out buttons or by dragging on the timeline. Supports frame-step, 1-second and 30-second seeking. Timeline dragging creates segments of at least 60 seconds (other selection methods are not restricted) to avoid accidental picks.
-- Frame strip: the number of preview frames adapts to the window size; frames are extracted in batches and cached, and clicking a frame seeks to it.
+- Frame strip: the number of preview frames adapts to the window size. Once keyframe scanning finishes, each thumbnail shows a real keyframe with its timestamp down to milliseconds; clicking a frame seeks to it.
 - Volume control: preview playback supports volume adjustment and mute.
 - Fixed layout: the video preview fills the available height, the frame strip can be collapsed to enlarge the video area, the right panel is fixed at 280px, and there is no horizontal drag handle between the panels.
 - Playback controls: play / pause, stop and mute are icon-only buttons (no text), following the CXPurePlayer design.
-- Lossless export: at original resolution the video, audio and subtitle streams are copied without re-encoding — the fastest option.
+- Lossless export: at original resolution the video, audio and subtitle streams are copied without re-encoding — the fastest option. In merge mode, cut boundaries snap to keyframes and the trailing B-frame is trimmed so joined segments play without a hitch.
 - Output file: specify the full output path (with a default filename) in the export settings and rename it before exporting; multi-segment exports append a segment number to the filename.
 - Re-encode export: 720p / 1080p / 4K use libx264 for video while audio stays copied.
 - Export modes: export segments as separate files, or process them and merge into one file.
@@ -34,18 +34,18 @@ A cross-platform video editing tool built on FFmpeg and PySide6. It focuses on l
 - Persistent settings: output directory, language, theme and the segment-overlap setting are stored locally in `settings.ini`.
 - Logging: daily logs under `log/YYYY-MM-DD.log` record export commands, FFmpeg output and errors.
 - Safe cancellation: export can be cancelled; the FFmpeg process tree is terminated and temporary files are cleaned up.
-- Log management: the Log menu lists logs by date and shows their contents, with automatic cleanup of logs older than 30 days.
+- Log management: the Log menu lists logs by date and shows their contents. Settings has a numeric log-retention field (1–365 days, default 30); expired logs are removed on startup and whenever settings are saved.
 - Taskbar progress: on Windows, export progress is shown on the taskbar icon and reset automatically on failure / cancellation.
 
 ## Download and install
 
-Current version: **v1.0.4**. Download the build for your platform from [Releases](https://github.com/chenxu0818/CXVideoCutter/releases) (all filenames include the version number):
+Current version: **v1.0.5**. Download the build for your platform from [Releases](https://github.com/chenxu0818/CXVideoCutter/releases) (all filenames include the version number):
 
 | Platform              | File                                     | Notes                          |
 | ------------------- | -------------------------------------- | ---------------------------- |
-| Windows x64         | `CXVideoCutter-v1.0.4-win-x64.exe`     | For 64-bit Windows             |
-| Windows ARM64       | `CXVideoCutter-v1.0.4-win-arm64.exe`   | For ARM64 Windows devices      |
-| macOS Apple Silicon | `CXVideoCutter-v1.0.4-macos-arm64.zip` | Unzip to get `CXVideoCutter.app` |
+| Windows x64         | `CXVideoCutter-v1.0.5-win-x64.exe`     | For 64-bit Windows             |
+| Windows ARM64       | `CXVideoCutter-v1.0.5-win-arm64.exe`   | For ARM64 Windows devices      |
+| macOS Apple Silicon | `CXVideoCutter-v1.0.5-macos-arm64.zip` | Unzip to get `CXVideoCutter.app` |
 
 On macOS, if Gatekeeper blocks the first launch, right-click the `.app` and choose Open, or allow it in System Settings → Privacy & Security. The release bundle is ad-hoc signed; notarization is still required for distribution to others.
 

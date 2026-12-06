@@ -5,11 +5,12 @@
 
 from __future__ import annotations
 
+import bisect
 import hashlib
 import os
 import tempfile
 from collections import OrderedDict
-from typing import List, Tuple
+from typing import List, Optional, Tuple
 
 from PySide6.QtCore import QMutex, QMutexLocker, Qt, QThread, Signal
 from PySide6.QtGui import QPalette, QPixmap
@@ -18,7 +19,9 @@ from PySide6.QtWidgets import (
 )
 
 from ..core.ui_scale import ui_px
-from ..core.ffmpeg import extract_frame_window, format_time
+from ..core.ffmpeg import (
+    extract_frame, extract_frame_window, extract_frames_at, format_time,
+)
 
 
 CACHE_DIR = os.path.join(tempfile.gettempdir(), "cxvc-filmstrip")
@@ -27,6 +30,37 @@ MIN_CELL_WIDTH = 108   # 单个帧位的最小宽度
 MAX_CELLS = 21         # 上限，避免一次抽取过多帧拖慢界面
 MAX_CACHE = 320        # 缓存帧数，逐帧来回移动时几乎不用重新解码
 PREFETCH = 8           # 每次抽取时向前/向后多取几帧，连续逐帧时直接命中缓存
+
+
+def _keyframe_times(keyframes: List[float], center: float, count: int,
+                    duration: float) -> List[float]:
+    """以最接近当前位置的关键帧为中心，向两侧展开 count 个关键帧。
+
+    高亮的中心格（下标 count // 2）始终是离当前时间最近的关键帧；靠近
+    开头/结尾时不足的格子用 -1 留空，不强行把窗口推到边界。
+    """
+    if not keyframes:
+        return [-1.0] * count
+    half = count // 2
+    idx = bisect.bisect_left(keyframes, center - 1e-6)
+    neighbours = [i for i in (idx - 1, idx) if 0 <= i < len(keyframes)]
+    if neighbours:
+        mid = min(neighbours, key=lambda i: abs(keyframes[i] - center))
+    else:
+        mid = 0
+    start = mid - half
+    times: List[float] = []
+    for k in range(count):
+        pos = start + k
+        if 0 <= pos < len(keyframes):
+            t = keyframes[pos]
+            if duration > 0 and t >= duration - 1e-6:
+                times.append(-1.0)
+            else:
+                times.append(t)
+        else:
+            times.append(-1.0)
+    return times
 
 
 class FilmstripLoader(QThread):
@@ -47,10 +81,12 @@ class FilmstripLoader(QThread):
         self._req_id = 0
         self._stop = False
         self._cache: "OrderedDict[str, str]" = OrderedDict()
+        self._proc_box: list = []
 
     def request(
         self, video_path: str, center: float, step: float,
         duration: float = 0.0, count: int = 7,
+        keyframes: Optional[List[float]] = None,
     ) -> None:
         with QMutexLocker(self._mutex):
             self._req_id += 1
@@ -61,20 +97,32 @@ class FilmstripLoader(QThread):
                 max(0.0001, float(step)),
                 max(0.0, float(duration)),
                 max(1, int(count)),
+                list(keyframes) if keyframes else [],
             )
         if not self.isRunning():
             self.start()
 
     def stop(self) -> None:
         self._stop = True
+        # 立即 kill 正在运行的 ffmpeg 子进程；只设标志会让线程阻塞在
+        # subprocess 上最多 60 秒，closeEvent 时导致界面"卡死自动关闭"。
+        with QMutexLocker(self._mutex):
+            procs = list(self._proc_box)
+        for proc in procs:
+            if proc.poll() is None:
+                try:
+                    proc.kill()
+                except OSError:
+                    pass
 
     # ------------------------------------------------------------------
     # 帧缓存
     # ------------------------------------------------------------------
     @staticmethod
     def _key(video: str, t: float, step: float) -> str:
-        # 以帧序号为键，避免浮点误差让同一帧生成不同缓存项
-        return f"{video}|{int(round(t / step))}"
+        # 以时间（微秒）为键：逐帧模式对齐到帧边界，关键帧模式直接用
+        # ffprobe 给出的时间戳，两种方式都不会因浮点误差重复缓存。
+        return f"{video}|{int(round(t * 1000000))}"
 
     @classmethod
     def _image_path(cls, video: str, t: float, step: float) -> str:
@@ -129,10 +177,46 @@ class FilmstripLoader(QThread):
                 self.msleep(15)
                 continue
 
-            rid, video, center, step, duration, count = item
+            rid, video, center, step, duration, count, keyframes = item
             half = count // 2
-            times = [center + (i - half) * step for i in range(count)]
+            if keyframes:
+                # 关键帧模式：每格对应源视频的一个真实关键帧，时间戳直接显示
+                # ffprobe 给出的值，便于按无损切割边界选点。
+                times = _keyframe_times(keyframes, center, count, duration)
+            else:
+                times = [center + (i - half) * step for i in range(count)]
             results: List[Tuple[float, str]] = [(t, "") for t in times]
+
+            if keyframes:
+                # 单进程批量抽取：未命中的格子一次 ffmpeg 搞定，避免
+                # 9~21 个进程同时解码 12GB 文件把界面拖死。
+                pending_idx: List[int] = []
+                for i, t in enumerate(times):
+                    if t < 0:
+                        continue
+                    cached = self._cached(video, t, step)
+                    if cached:
+                        results[i] = (t, cached)
+                    else:
+                        pending_idx.append(i)
+                if pending_idx:
+                    batch_times = [times[i] for i in pending_idx]
+                    generated = extract_frames_at(
+                        video, batch_times, CACHE_DIR, f"kf_{rid}", 240,
+                        should_stop=lambda: self._stop, proc_box=self._proc_box,
+                    )
+                    for i, src in zip(pending_idx, generated):
+                        if src:
+                            results[i] = (times[i], self._store(video, times[i], step, src))
+                            try:
+                                os.remove(src)
+                            except OSError:
+                                pass
+                with QMutexLocker(self._mutex):
+                    aborted = self._pending is not None
+                if not aborted and not self._stop:
+                    self.frames_ready.emit(rid, results)
+                continue
 
             # 先命中缓存，再把连续缺失的格子合并成区间批量抽取
             missing: List[int] = []
@@ -348,7 +432,7 @@ class FilmstripWidget(QWidget):
                 cell.setPixmap(path)
             else:
                 cell.clearPixmap()
-            cell.label.setText(format_time(t, milliseconds=False) if t >= 0 else "-")
+            cell.label.setText(format_time(t) if t >= 0 else "-")
             cell.setHighlight(idx == half)
         for cell in self._cells[len(frames):]:
             cell.time = -1.0

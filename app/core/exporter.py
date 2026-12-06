@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import bisect
 import os
+from fractions import Fraction
 import shutil
 import subprocess
 import tempfile
@@ -12,7 +14,10 @@ from typing import Callable, List, Optional
 
 from PySide6.QtCore import QThread, Signal
 
-from .ffmpeg import FFMPEG, format_time
+from .ffmpeg import (
+    FFMPEG, format_time, get_keyframes, probe_duration, probe_video_duration,
+    probe_video_span,
+)
 from .i18n import tr
 from .logger import log_error, log_info
 from .models import Chapter, ExportSettings, MediaSource, Segment, StreamInfo
@@ -180,6 +185,48 @@ def _concat_line(path: str) -> str:
     return f"file '{ffconcat_path(path)}'\n"
 
 
+def _copy_trailing_trim(source: MediaSource) -> float:
+    """流复制片段尾部多扣一帧，避免带入无法解码的悬空 B 帧。
+
+    有 B 帧的源在 -c copy 时，ffmpeg 会按解码顺序多写入一个显示时间超出
+    片段结尾的 B 帧；其参考帧不在片段内，播放器在拼接点会短暂停顿。
+    """
+    fps = 25.0
+    streams = source.video_streams()
+    if streams:
+        try:
+            fps = float(Fraction(streams[0].r_frame_rate or "25/1"))
+        except (ValueError, ZeroDivisionError):
+            fps = 25.0
+    if fps <= 0 or fps > 1000:
+        fps = 25.0
+    return min(0.2, max(0.02, 1.0 / fps))
+
+
+def _nearest_keyframe(keyframes: List[float], t: float) -> float | None:
+    """返回离 t 最近的关键帧时间点；列表为空返回 None。"""
+    if not keyframes:
+        return None
+    idx = bisect.bisect_left(keyframes, t)
+    candidates = [keyframes[i] for i in (idx - 1, idx) if 0 <= i < len(keyframes)]
+    return min(candidates, key=lambda value: abs(value - t)) if candidates else None
+
+
+def _align_segment(seg: Segment, keyframes: List[float]) -> Segment:
+    """无损合并时把片段边界对齐到最近关键帧。
+
+    -ss 配合 -c copy 只能从关键帧开始复制，若边界落在 GOP 中间，片段会
+    带入额外前置画面、音频与视频起点错位，拼接处就会出现跳帧/卡顿。
+    这里把首尾都移到最近关键帧，使每段都是完整 GOP，音频也从同一时刻
+    开始复制；相邻片段共用同一个边界，拼接后时间轴连续。
+    """
+    start = _nearest_keyframe(keyframes, seg.start)
+    end = _nearest_keyframe(keyframes, seg.end)
+    if start is None or end is None or end - start < 0.05:
+        return seg
+    return Segment(start=start, end=end, id=seg.id)
+
+
 def remap_chapters(chapters: List[Chapter], segments: List[Segment]) -> List[Chapter]:
     """把原始时间轴上的章节映射到“合并后”的时间轴。"""
     result: List[Chapter] = []
@@ -245,6 +292,7 @@ class ExportWorker(QThread):
         sources: List[MediaSource],     # sources[0] 为主视频
         segments: List[Segment],
         chapters: List[Chapter],
+        keyframes: List[float] | None = None,
         parent=None,
     ):
         super().__init__(parent)
@@ -252,6 +300,7 @@ class ExportWorker(QThread):
         self.sources = sources
         self.segments = segments
         self.chapters = chapters
+        self.keyframes = list(keyframes or [])
         self.cancel_event = threading.Event()
 
     def cancel(self) -> None:
@@ -295,7 +344,27 @@ class ExportWorker(QThread):
 
             temp_dir = tempfile.mkdtemp(prefix="cxvc_")
             merge = self.settings.mode == "merge"
-            total = len(self.segments) + (1 if merge else 0)
+
+            # 无损合并：-c copy 只能从关键帧开始复制，片段边界落在 GOP 中间
+            # 会造成前置画面混入、音频与视频起点错位，拼接处出现卡顿。
+            # 把边界吸附到最近关键帧，保证每段都是完整 GOP。
+            segment_list = list(self.segments)
+            if merge and height <= 0:
+                keyframes = list(self.keyframes) or get_keyframes(main.path)
+                if keyframes:
+                    aligned: List[Segment] = []
+                    for seg in segment_list:
+                        fixed = _align_segment(seg, keyframes)
+                        if (abs(fixed.start - seg.start) > 1e-6
+                                or abs(fixed.end - seg.end) > 1e-6):
+                            log_info(
+                                f"片段无损边界对齐: {seg.start:.3f}~{seg.end:.3f}"
+                                f" -> {fixed.start:.3f}~{fixed.end:.3f}"
+                            )
+                        aligned.append(fixed)
+                    segment_list = aligned
+
+            total = len(segment_list) + (1 if merge else 0)
             outputs: List[str] = []
             concat_lines: List[str] = []
 
@@ -320,7 +389,7 @@ class ExportWorker(QThread):
             if out_dir:
                 os.makedirs(out_dir, exist_ok=True)
 
-            for i, seg in enumerate(self.segments):
+            for i, seg in enumerate(segment_list):
                 if self.cancel_event.is_set():
                     self.cancelled.emit(True, "")
                     return
@@ -335,7 +404,7 @@ class ExportWorker(QThread):
                 self._emit(
                     int(i * 100 / total),
                     tr("正在处理片段 {cur}/{total}  ({start} → {end})").format(
-                        cur=i + 1, total=len(self.segments),
+                        cur=i + 1, total=len(segment_list),
                         start=format_time(seg.start), end=format_time(seg.end),
                     ),
                 )
@@ -346,8 +415,10 @@ class ExportWorker(QThread):
                     chapter_file, self.chapters, seg.start, seg.duration
                 )
 
+                trim = _copy_trailing_trim(main) if (merge and height <= 0) else 0.0
                 cmd = self._build_segment_cmd(seg, out_path, ext, height, enabled,
-                                              chapter_file if has_chapters else None)
+                                              chapter_file if has_chapters else None,
+                                              trim)
                 base = i * 100 / total
                 span = 100 / total
 
@@ -355,7 +426,7 @@ class ExportWorker(QThread):
                     self._emit(
                         int(b + frac * s),
                         tr("正在处理片段 {cur}/{total}").format(
-                            cur=i + 1, total=len(self.segments)
+                            cur=i + 1, total=len(segment_list)
                         ),
                     )
 
@@ -366,7 +437,16 @@ class ExportWorker(QThread):
                         return
                     raise RuntimeError(tr("片段 {n} 剪辑失败：\n{err}").format(n=i + 1, err=err))
                 outputs.append(out_path)
-                concat_lines.append(_concat_line(out_path))
+                line = _concat_line(out_path)
+                # 明确写入真实时长，避免 concat demuxer 用容器元数据估算
+                # 导致下一片段起点出现间隙/重叠（拼接处卡顿的常见原因）。
+                actual = probe_video_duration(out_path)
+                if not actual:
+                    span = probe_video_span(out_path)
+                    actual = span + trim if span > 0 else probe_duration(out_path)
+                if actual > 0:
+                    line += f"duration {actual:.6f}\n"
+                concat_lines.append(line)
 
             if merge:
                 if self.cancel_event.is_set():
@@ -381,17 +461,18 @@ class ExportWorker(QThread):
                     f.writelines(concat_lines)
 
                 cmd = [FFMPEG, "-hide_banner", "-nostdin", "-y", "-loglevel", "error", "-progress", "pipe:1"]
-                cmd += ["-f", "concat", "-safe", "0", "-i", list_path]
+                cmd += ["-f", "concat", "-safe", "0", "-fflags", "+genpts",
+                        "-i", list_path]
 
                 chapter_file = os.path.join(temp_dir, "chapters_merge.ffmeta")
-                total_duration = sum(s.duration for s in self.segments)
-                mapped = remap_chapters(self.chapters, self.segments)
+                total_duration = sum(s.duration for s in segment_list)
+                mapped = remap_chapters(self.chapters, segment_list)
                 has_chapters = write_ffmetadata(chapter_file, mapped, 0.0, total_duration)
                 if has_chapters:
                     cmd += ["-i", chapter_file]  # concat 输入为 0，元数据输入为 1
 
                 # 所有输入之后才是输出选项
-                cmd += ["-map", "0", "-c", "copy"]
+                cmd += ["-map", "0", "-c", "copy", "-avoid_negative_ts", "make_zero"]
                 if has_chapters:
                     cmd += ["-map_metadata", "1", "-map_chapters", "1"]
                 if ext == "mp4":
@@ -440,12 +521,14 @@ class ExportWorker(QThread):
         height: int,
         enabled: List[StreamInfo],
         chapter_file: Optional[str],
+        trailing_trim: float = 0.0,
     ) -> List[str]:
         cmd = [
             FFMPEG, "-hide_banner", "-nostdin", "-y",
             "-loglevel", "error", "-progress", "pipe:1",
         ]
-        duration = f"{seg.duration:.6f}"
+        seconds = max(0.01, seg.duration - max(0.0, trailing_trim))
+        duration = f"{seconds:.6f}"
         start = f"{max(0.0, seg.start):.6f}"
         for src in self.sources:
             cmd += ["-ss", start, "-t", duration, "-i", src.path]

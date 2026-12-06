@@ -51,10 +51,11 @@ class LogViewDialog(QDialog):
 class LogDialog(QDialog):
     """日志列表，按日期倒序排列。"""
 
-    def __init__(self, parent=None):
+    def __init__(self, parent=None, retention_days: int = 30):
         super().__init__(parent)
         self.setWindowTitle(tr("日志"))
         self.resize(ui_px(720), ui_px(420))
+        self._retention_days = retention_days
         self._paths: List[str] = []
         self._view_buttons: List[QPushButton] = []
 
@@ -87,7 +88,7 @@ class LogDialog(QDialog):
         self._reload()
 
     def _reload(self) -> None:
-        cleanup_old_logs(30)
+        cleanup_old_logs(self._retention_days)
         directory = log_dir()
         entries: List[Tuple[date, str, str, int]] = []
         if os.path.isdir(directory):

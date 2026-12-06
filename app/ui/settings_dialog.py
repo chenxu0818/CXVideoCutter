@@ -10,6 +10,7 @@ from PySide6.QtWidgets import (
 
 from ..core.i18n import LANGUAGES, tr
 from ..core.paths import native_path
+from ..core.settings import LOG_RETENTION_DEFAULT, LOG_RETENTION_MAX, LOG_RETENTION_MIN
 from ..core.theme import THEME_CHOICES
 from ..core.ui_scale import AUTO, MANUAL, ui_px
 from .app_icon import app_icon
@@ -19,7 +20,7 @@ class SettingsDialog(QDialog):
     def __init__(
         self, output_dir: str, language: str, theme: str = "default",
         allow_overlap: bool = True, scale_mode: str = AUTO, scale_percent: int = 100,
-        parent=None,
+        log_retention_days: int = LOG_RETENTION_DEFAULT, parent=None,
     ):
         super().__init__(parent)
         self.setWindowTitle(tr("设置"))
@@ -85,6 +86,16 @@ class SettingsDialog(QDialog):
         self.chk_allow_overlap.setToolTip(tr("关闭后，新片段不能与已有片段重复或重叠。"))
         form.addRow("", self.chk_allow_overlap)
 
+        # 日志有效期：可直接键入数字，1–365 天，保存后立刻清理
+        self.label_log_days = QLabel(tr("日志有效期（天）"))
+        self.spin_log_days = QSpinBox()
+        self.spin_log_days.setRange(LOG_RETENTION_MIN, LOG_RETENTION_MAX)
+        self.spin_log_days.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.spin_log_days.setFixedWidth(ui_px(88))
+        self.spin_log_days.setValue(int(log_retention_days))
+        self.spin_log_days.setToolTip(tr("日志有效期提示"))
+        form.addRow(self.label_log_days, self.spin_log_days)
+
         self.label_dir = QLabel(tr("视频保存目录"))
         dir_widget = QWidget()
         dir_widget.setLayout(QHBoxLayout())
@@ -97,7 +108,7 @@ class SettingsDialog(QDialog):
         form.addRow(self.label_dir, dir_widget)
         root.addLayout(form)
 
-        self.hint = QLabel(tr("更改语言与界面缩放后立即生效，保存目录将在下次导出时使用。"))
+        self.hint = QLabel(tr("更改语言与界面缩放后立即生效，保存目录将在下次导出时使用；日志有效期保存后立即清理。"))
         self.hint.setProperty("muted", True)
         self.hint.setWordWrap(True)
         root.addWidget(self.hint)
@@ -130,8 +141,9 @@ class SettingsDialog(QDialog):
         self.combo_scale_mode.setCurrentIndex(0)
         self.spin_scale.setValue(100)
         self.chk_allow_overlap.setChecked(True)
+        self.spin_log_days.setValue(LOG_RETENTION_DEFAULT)
 
-    def values(self) -> tuple[str, str, str, bool, str, int]:
+    def values(self) -> tuple[str, str, str, bool, str, int, int]:
         return (
             native_path(self.edit_dir.text().strip()),
             self.combo_lang.currentData(),
@@ -139,6 +151,7 @@ class SettingsDialog(QDialog):
             self.chk_allow_overlap.isChecked(),
             self.combo_scale_mode.currentData(),
             self.spin_scale.value(),
+            self.spin_log_days.value(),
         )
 
     def _retranslate_buttons(self) -> None:
@@ -155,9 +168,11 @@ class SettingsDialog(QDialog):
         self.combo_scale_mode.setToolTip(tr("界面缩放提示"))
         self.chk_allow_overlap.setText(tr("允许片段重叠"))
         self.chk_allow_overlap.setToolTip(tr("关闭后，新片段不能与已有片段重复或重叠。"))
+        self.label_log_days.setText(tr("日志有效期（天）"))
+        self.spin_log_days.setToolTip(tr("日志有效期提示"))
         self.label_dir.setText(tr("视频保存目录"))
         self.btn_browse.setText(tr("浏览"))
-        self.hint.setText(tr("更改语言与界面缩放后立即生效，保存目录将在下次导出时使用。"))
+        self.hint.setText(tr("更改语言与界面缩放后立即生效，保存目录将在下次导出时使用；日志有效期保存后立即清理。"))
         self.btn_reset.setText(tr("恢复默认"))
         self._retranslate_buttons()
         for i, (_code, name) in enumerate(LANGUAGES):

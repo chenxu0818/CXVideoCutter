@@ -10,6 +10,11 @@ from PySide6.QtCore import QSettings
 from .paths import native_path
 from .theme import DEFAULT_THEME
 
+# 日志有效期的唯一范围来源（天）
+LOG_RETENTION_MIN = 1
+LOG_RETENTION_MAX = 365
+LOG_RETENTION_DEFAULT = 30
+
 
 def app_root() -> str:
     """返回可写的应用数据目录。
@@ -75,6 +80,25 @@ class AppSettings:
 
     def set_allow_segment_overlap(self, value: bool) -> None:
         self._settings.setValue("allow_segment_overlap", bool(value))
+        self._settings.sync()
+
+    def log_retention_days(self) -> int:
+        """日志保留天数，允许手工输入，范围 1–365，默认 30。"""
+        try:
+            days = int(self._settings.value("log_retention_days", LOG_RETENTION_DEFAULT))
+        except (TypeError, ValueError):
+            days = LOG_RETENTION_DEFAULT
+        return max(LOG_RETENTION_MIN, min(LOG_RETENTION_MAX, days))
+
+    def set_log_retention_days(self, days: int) -> None:
+        try:
+            value = int(days)
+        except (TypeError, ValueError):
+            value = LOG_RETENTION_DEFAULT
+        self._settings.setValue(
+            "log_retention_days",
+            max(LOG_RETENTION_MIN, min(LOG_RETENTION_MAX, value)),
+        )
         self._settings.sync()
 
     def ui_scale_mode(self) -> str:

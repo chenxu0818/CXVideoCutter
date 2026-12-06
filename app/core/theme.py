@@ -199,6 +199,8 @@ def build_stylesheet(code: str | None = None) -> str:
     QPushButton:disabled {{ background: {p['panel']}; color: {p['muted']}; border-color: {p['border']}; }}
     QPushButton#primaryButton {{ background: {p['accent']}; border-color: {p['accent_hover']}; color: {p['accent_text']}; font-weight: bold; }}
     QPushButton#primaryButton:hover {{ background: {p['accent_hover']}; }}
+    QPushButton#stepButton {{ background: {p['panel_alt']}; border: 1px solid {p['border']}; border-radius: 4px; padding: 2px 4px; color: {p['text']}; }}
+    QPushButton#stepButton:hover {{ background: {p['border']}; border-color: {p['accent']}; }}
     QPushButton#iconButton {{ background: transparent; border: 1px solid transparent; border-radius: 5px; padding: 0px; }}
     QPushButton#iconButton:hover {{ background: {p['panel_alt']}; border-color: {p['border']}; }}
     QPushButton#iconButton:checked {{ background: {p['accent']}; border-color: {p['accent_hover']}; }}

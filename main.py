@@ -35,7 +35,7 @@ _enable_dpi_awareness()
 
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
-from app.core.logger import cleanup_old_logs  # noqa: E402
+from app.core.logger import cleanup_old_logs, log_info  # noqa: E402
 from app.core.settings import AppSettings  # noqa: E402
 from app.core.theme import apply_theme  # noqa: E402
 from app.core.ui_scale import configure_high_dpi, init_metrics  # noqa: E402
@@ -51,8 +51,11 @@ def main() -> None:
     app.setApplicationName("CXVideoCutter")
     app.setApplicationVersion(APP_VERSION)
     app.setOrganizationName("CXVideoCutter")
-    cleanup_old_logs(30)
     settings = AppSettings()
+    # 启动即按用户设置的有效期清理一次过期日志
+    removed = cleanup_old_logs(settings.log_retention_days())
+    if removed:
+        log_info(f"启动清理过期日志 {removed} 个")
     ui_metrics = init_metrics(settings)
     apply_theme(app, settings.theme(), ui_metrics)
     ui_metrics.apply_font(app)

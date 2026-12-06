@@ -7,6 +7,7 @@ import os
 import shutil
 import subprocess
 import sys
+import time
 from typing import List, Optional, Tuple
 
 from .i18n import tr
@@ -172,20 +173,100 @@ def probe_media(path: str, input_index: int = 0) -> MediaSource:
     )
 
 
-def _probe_keyframes_from_packets(path: str) -> List[float]:
-    """方式一：通过 packet flags 读取关键帧（最快）。"""
+def _run_cancellable(
+    cmd: List[str],
+    timeout: int,
+    should_stop,
+    proc_box: Optional[list],
+    line_cb=None,
+) -> str:
+    """启动子进程并逐行读取 stdout，支持协作式取消。
+
+    Windows 上直接 terminate() 正在跑 ffprobe/ffmpeg 的 QThread 会破坏
+    CRT 内部结构导致进程崩溃；改为把 Popen 暴露给调用方，取消时先 kill
+    子进程，线程自然退出。should_stop 为 None 时行为等同 subprocess.run。
+    """
+    try:
+        proc = subprocess.Popen(
+            cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+            text=True, encoding="utf-8", errors="replace",
+            creationflags=NO_WINDOW,
+        )
+    except OSError:
+        return ""
+    if proc_box is not None:
+        proc_box.append(proc)
+    lines: List[str] = []
+    deadline = time.monotonic() + timeout
+    try:
+        assert proc.stdout is not None
+        for line in proc.stdout:
+            if should_stop is not None and should_stop():
+                break
+            lines.append(line)
+            if line_cb is not None:
+                line_cb(line)
+            if time.monotonic() > deadline:
+                break
+    except OSError:
+        pass
+    finally:
+        try:
+            proc.stdout.close()
+        except (OSError, AttributeError):
+            pass
+        if proc.poll() is None:
+            try:
+                proc.kill()
+            except OSError:
+                pass
+        try:
+            proc.wait(timeout=5)
+        except (subprocess.TimeoutExpired, OSError):
+            pass
+        if proc_box is not None and proc in proc_box:
+            proc_box.remove(proc)
+    if should_stop is not None and should_stop():
+        return ""
+    return "".join(lines)
+
+
+def _probe_keyframes_from_packets(
+    path: str, should_stop=None, proc_box=None, progress_cb=None, duration: float = 0.0,
+) -> List[float]:
+    """方式一：通过 packet flags 读取关键帧（最快）。
+
+    progress_cb 按已扫描到的 pts 相对跨度 / duration 上报 0~1 进度。
+    """
     cmd = [
         FFPROBE, "-v", "error", "-select_streams", "v:0",
         "-show_entries", "packet=pts_time,flags",
         "-of", "csv=p=0", path,
     ]
-    try:
-        proc = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace",
-                              timeout=180, creationflags=NO_WINDOW)
-    except (subprocess.TimeoutExpired, OSError):
-        return []
+    first_pts: List[float] = []
+    last_report = [0.0]
+
+    def on_line(line: str) -> None:
+        if progress_cb is None or duration <= 0:
+            return
+        parts = line.strip().split(",")
+        if not parts:
+            return
+        t = _float(parts[0], -1)
+        if t < 0:
+            return
+        if not first_pts:
+            first_pts.append(t)
+        now = time.monotonic()
+        if now - last_report[0] < 0.05:
+            return
+        last_report[0] = now
+        frac = (t - first_pts[0]) / duration
+        progress_cb(max(0.0, min(1.0, frac)))
+
+    output = _run_cancellable(cmd, 180, should_stop, proc_box, line_cb=on_line)
     times: List[float] = []
-    for line in proc.stdout.splitlines():
+    for line in output.splitlines():
         line = line.strip()
         if not line:
             continue
@@ -201,7 +282,7 @@ def _probe_keyframes_from_packets(path: str) -> List[float]:
     return times
 
 
-def _probe_keyframes_from_frames(path: str) -> List[float]:
+def _probe_keyframes_from_frames(path: str, should_stop=None, proc_box=None) -> List[float]:
     """方式二：只解码关键帧，兼容 packet 中无 flags 的容器。"""
     cmd = [
         FFPROBE, "-v", "error", "-select_streams", "v:0",
@@ -209,13 +290,9 @@ def _probe_keyframes_from_frames(path: str) -> List[float]:
         "-show_entries", "frame=best_effort_timestamp_time,pts_time,pkt_dts_time",
         "-of", "csv=p=0", path,
     ]
-    try:
-        proc = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace",
-                              timeout=300, creationflags=NO_WINDOW)
-    except (subprocess.TimeoutExpired, OSError):
-        return []
+    output = _run_cancellable(cmd, 300, should_stop, proc_box)
     times: List[float] = []
-    for line in proc.stdout.splitlines():
+    for line in output.splitlines():
         line = line.strip()
         if not line:
             continue
@@ -228,19 +305,106 @@ def _probe_keyframes_from_frames(path: str) -> List[float]:
     return times
 
 
-def get_keyframes(path: str) -> List[float]:
-    """读取视频流关键帧时间点（升序），带多种探测方式兜底。"""
-    times = _probe_keyframes_from_packets(path)
-    if not times:
-        times = _probe_keyframes_from_frames(path)
+def probe_stream_start_time(path: str) -> float:
+    """读取视频流的起始时间戳（秒）。
+
+    广播 TS 的 PTS 常从一个很大的非零基准开始（如 78826.3s），而播放器
+    与 ffmpeg -ss 都按从 0 开始的相对时间定位。关键帧必须减去这个基准
+    才能与播放头/剪辑选段对齐。
+    """
+    cmd = [FFPROBE, "-v", "error", "-select_streams", "v:0",
+           "-show_entries", "stream=start_time", "-of",
+           "default=nw=1:nk=1", path]
+    try:
+        proc = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8",
+                              errors="replace", timeout=30, creationflags=NO_WINDOW)
+        for line in proc.stdout.splitlines():
+            value = _float(line.strip(), -1)
+            if value >= 0:
+                return value
+    except (subprocess.TimeoutExpired, OSError):
+        pass
+    return 0.0
+
+
+def get_keyframes(path: str, should_stop=None, proc_box=None,
+                  max_count: int = 0, progress_cb=None,
+                  duration: float = 0.0) -> List[float]:
+    """读取视频流关键帧时间点（升序），带多种探测方式兜底。
+
+    should_stop 返回 True 时立即 kill 子进程并返回空列表；proc_box 用于
+    暴露当前 Popen 供外部取消。max_count > 0 时按间隔均匀抽样，避免长片
+    返回上万个点拖慢时间轴绘制（无损切割仍用完整列表，不受此参数影响）。
+    返回的时间已减去视频流 start_time，与播放器/-ss 的 0 基时间轴对齐。
+    """
+    times = _probe_keyframes_from_packets(
+        path, should_stop, proc_box, progress_cb=progress_cb, duration=duration,
+    )
+    if not times and not (should_stop and should_stop()):
+        times = _probe_keyframes_from_frames(path, should_stop, proc_box)
+    if should_stop is not None and should_stop():
+        return []
+    # 归一化：TS 广播流的 PTS 可能从很大的非零基准开始，减掉 start_time
+    start = probe_stream_start_time(path)
+    if start > 0:
+        times = [t - start for t in times if t >= start - 1e-6]
     times = sorted(set(round(t, 6) for t in times if t >= 0))
     # 首帧通常为关键帧；若探测结果缺失则补上，保证能定位到开头
     if times and times[0] > 0.02:
         times.insert(0, 0.0)
+    if max_count > 0 and len(times) > max_count:
+        step = (len(times) - 1) / float(max_count - 1)
+        times = [times[int(round(i * step))] for i in range(max_count)]
     return times
 
 
-def extract_frame(path: str, time: float, output_path: str, width: int = 320) -> bool:
+def probe_video_duration(path: str) -> float:
+    """读取首个视频流的时长（秒）；失败返回 0。
+
+    concat 清单的 duration 必须用视频流时长：容器时长可能包含更长的音频
+    尾巴，用它做下一段的起点会在拼接处留下可见的空帧。
+    """
+    cmd = [FFPROBE, "-v", "error", "-select_streams", "v:0",
+           "-show_entries", "stream=duration", "-of", "default=nw=1:nk=1", path]
+    try:
+        proc = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8",
+                              errors="replace", timeout=30, creationflags=NO_WINDOW)
+        return _float(proc.stdout.strip()) if proc.returncode == 0 else 0.0
+    except (subprocess.TimeoutExpired, OSError):
+        return 0.0
+
+
+def probe_video_span(path: str) -> float:
+    """按视频包时间戳计算实际跨度（秒），兼容无 stream duration 的 TS。"""
+    cmd = [FFPROBE, "-v", "error", "-select_streams", "v:0",
+           "-show_entries", "packet=pts_time", "-of", "csv=p=0", path]
+    try:
+        proc = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8",
+                              errors="replace", timeout=60, creationflags=NO_WINDOW)
+        times = []
+        for line in proc.stdout.splitlines():
+            value = _float(line.strip().rstrip(","), -1)
+            if value >= 0:
+                times.append(value)
+        return max(times) - min(times) if len(times) >= 2 else 0.0
+    except (subprocess.TimeoutExpired, OSError):
+        return 0.0
+
+
+def probe_duration(path: str) -> float:
+    """读取容器时长（秒）；失败返回 0。"""
+    cmd = [FFPROBE, "-v", "error", "-show_entries", "format=duration",
+           "-of", "default=nw=1:nk=1", path]
+    try:
+        proc = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8",
+                              errors="replace", timeout=30, creationflags=NO_WINDOW)
+        return _float(proc.stdout.strip()) if proc.returncode == 0 else 0.0
+    except (subprocess.TimeoutExpired, OSError):
+        return 0.0
+
+
+def extract_frame(path: str, time: float, output_path: str, width: int = 320,
+                  proc_box: Optional[list] = None) -> bool:
     """抽取指定时间点的画面缩略图。"""
     os.makedirs(os.path.dirname(output_path) or ".", exist_ok=True)
     cmd = [
@@ -251,12 +415,35 @@ def extract_frame(path: str, time: float, output_path: str, width: int = 320) ->
     if width > 0:
         cmd += ["-vf", f"scale={width}:-2"]
     cmd += ["-q:v", "4", output_path]
+    if proc_box is None:
+        try:
+            proc = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace",
+                                  timeout=60, creationflags=NO_WINDOW)
+            return proc.returncode == 0 and os.path.isfile(output_path)
+        except (subprocess.TimeoutExpired, OSError):
+            return False
+    # 可取消模式：把 Popen 放进 proc_box 供 stop() kill
     try:
-        proc = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace",
-                              timeout=60, creationflags=NO_WINDOW)
+        proc = subprocess.Popen(
+            cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            creationflags=NO_WINDOW,
+        )
+    except OSError:
+        return False
+    proc_box.append(proc)
+    try:
+        proc.wait(timeout=60)
         return proc.returncode == 0 and os.path.isfile(output_path)
     except (subprocess.TimeoutExpired, OSError):
+        if proc.poll() is None:
+            try:
+                proc.kill()
+            except OSError:
+                pass
         return False
+    finally:
+        if proc in proc_box:
+            proc_box.remove(proc)
 
 
 def extract_frame_window(
@@ -306,6 +493,52 @@ def extract_frame_window(
         os.path.join(out_dir, f) for f in os.listdir(out_dir)
         if f.startswith(f"{prefix}_") and f.endswith(".jpg")
     )[:count]
+
+
+def extract_frames_at(
+    path: str,
+    times: List[float],
+    out_dir: str,
+    prefix: str = "at",
+    width: int = 240,
+    should_stop=None,
+    proc_box=None,
+) -> List[str]:
+    """用单个 ffmpeg 进程按给定时间点抽取缩略图，返回与 times 对齐的路径列表。
+
+    关键帧模式下每格时间点互不连续，逐个调用 extract_frame 会启动 N 个
+    ffmpeg 进程；大文件上并发解码会拖垮界面甚至崩溃。这里一次传入多个
+    输入、用 filter_complex 分别缩放后输出，进程数从 N 降为 1。
+
+    返回列表与 times 等长，抽帧失败的格子为空字符串。
+    """
+    valid = [i for i, t in enumerate(times) if t >= 0]
+    results: List[str] = ["" for _ in times]
+    count = len(valid)
+    if count == 0:
+        return results
+    os.makedirs(out_dir, exist_ok=True)
+    cmd: List[str] = [FFMPEG, "-v", "error", "-y"]
+    for i in valid:
+        cmd += ["-ss", f"{max(0.0, times[i]):.6f}", "-i", path]
+    filters = ";".join(f"[{k}:v]scale={width}:-2[v{k}]" for k in range(count))
+    cmd += ["-filter_complex", filters]
+    for k in range(count):
+        cmd += ["-map", f"[v{k}]", "-frames:v", "1", "-q:v", "4",
+                os.path.join(out_dir, f"{prefix}_{valid[k]:03d}.jpg")]
+    try:
+        # 复用可取消执行：把 stderr 丢弃、stdout 也需要读取完毕
+        output = _run_cancellable(cmd, 180, should_stop, proc_box)
+        _ = output
+    except (subprocess.TimeoutExpired, OSError):
+        pass
+    if should_stop is not None and should_stop():
+        return results
+    for i in valid:
+        p = os.path.join(out_dir, f"{prefix}_{i:03d}.jpg")
+        if os.path.isfile(p):
+            results[i] = p
+    return results
 
 
 def probe_version() -> str:

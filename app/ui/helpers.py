@@ -71,6 +71,7 @@ class PreviewFrameLoader(QThread):
         self._mutex = QMutex()
         self._stop = False
         self._req_id = 0
+        self._proc_box: list = []
 
     def request(self, video_path: str, time: float, out_path: str) -> None:
         with QMutexLocker(self._mutex):
@@ -83,6 +84,14 @@ class PreviewFrameLoader(QThread):
 
     def stop(self) -> None:
         self._stop = True
+        with QMutexLocker(self._mutex):
+            procs = list(self._proc_box)
+        for proc in procs:
+            if proc.poll() is None:
+                try:
+                    proc.kill()
+                except OSError:
+                    pass
 
     def run(self) -> None:
         while not self._stop:
@@ -93,7 +102,7 @@ class PreviewFrameLoader(QThread):
                 self.msleep(15)
                 continue
             rid, video_path, t, out = item
-            extract_frame(video_path, t, out, 0)
+            extract_frame(video_path, t, out, 0, proc_box=self._proc_box)
             if os.path.isfile(out):
                 self.frame_ready.emit(rid, out)
             # 只保留最近几张，避免临时文件无限累积
@@ -114,16 +123,45 @@ class PreviewFrameLoader(QThread):
 
 
 class KeyframeLoader(QThread):
-    """后台扫描关键帧。"""
+    """后台扫描关键帧，支持协作式取消与进度上报。"""
 
     finished_load = Signal(list)
+    progress = Signal(int)  # 0~100
 
-    def __init__(self, path: str, parent=None):
+    def __init__(self, path: str, duration: float = 0.0, parent=None):
         super().__init__(parent)
         self.path = path
+        self.duration = duration
+        self._mutex = QMutex()
+        self._stop = False
+        self._proc_box: list = []
+
+    def stop(self) -> None:
+        self._stop = True
+        with QMutexLocker(self._mutex):
+            procs = list(self._proc_box)
+        for proc in procs:
+            if proc.poll() is None:
+                try:
+                    proc.kill()
+                except OSError:
+                    pass
+
+    def _cancelled(self) -> bool:
+        with QMutexLocker(self._mutex):
+            return self._stop
 
     def run(self) -> None:
-        self.finished_load.emit(get_keyframes(self.path))
+        def on_progress(frac: float) -> None:
+            self.progress.emit(int(max(0.0, min(1.0, frac)) * 100))
+
+        frames = get_keyframes(
+            self.path, should_stop=self._cancelled, proc_box=self._proc_box,
+            progress_cb=on_progress, duration=self.duration,
+        )
+        if not self._cancelled():
+            self.progress.emit(100)
+            self.finished_load.emit(frames)
 
 
 class ThumbnailLoader(QThread):
@@ -136,6 +174,7 @@ class ThumbnailLoader(QThread):
         self._queue = deque()
         self._mutex = QMutex()
         self._stop = False
+        self._proc_box: list = []
 
     def add(self, seg_id: int, video_path: str, time: float, width: int = 320) -> str:
         cache_dir = os.path.join(tempfile.gettempdir(), "cx-video-cutter-thumbs")
@@ -149,6 +188,14 @@ class ThumbnailLoader(QThread):
 
     def stop(self) -> None:
         self._stop = True
+        with QMutexLocker(self._mutex):
+            procs = list(self._proc_box)
+        for proc in procs:
+            if proc.poll() is None:
+                try:
+                    proc.kill()
+                except OSError:
+                    pass
 
     def run(self) -> None:
         # 保持线程存活而不是队列空就退出：否则 add() 在线程即将退出时入队，
@@ -162,7 +209,7 @@ class ThumbnailLoader(QThread):
                 self.msleep(20)
                 continue
             seg_id, path, time, width, out = item
-            if extract_frame(path, time, out, width):
+            if extract_frame(path, time, out, width, proc_box=self._proc_box):
                 self.thumb_ready.emit(seg_id, out)
 
 

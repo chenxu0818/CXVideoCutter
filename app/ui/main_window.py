@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import bisect
 import os
 import tempfile
+import time
 from fractions import Fraction
 from typing import List
 
@@ -37,6 +39,7 @@ from .helpers import FrameView, KeyframeLoader, PreviewFrameLoader, ThumbnailLoa
 from .icons import icon
 from .log_dialog import LogDialog
 from .msgbox import ask_yes_no, show_about, show_info, show_warning
+from .scan_dialog import ScanProgressDialog
 from .segment_panel import SegmentPanel
 from .settings_dialog import SettingsDialog
 from .timeline import Timeline
@@ -93,6 +96,9 @@ class MainWindow(QMainWindow):
         self._filmstrip_timer.setInterval(25)
         self._filmstrip_timer.timeout.connect(self._flush_filmstrip_request)
         self._pending_filmstrip_t = 0.0
+        # 播放时帧预览跟随播放头的关键帧；用最近刷新时间节流，避免每帧抽帧。
+        self._filmstrip_play_center = -1.0
+        self._last_filmstrip_refresh = 0.0
 
         # 播放器
         self.player = QMediaPlayer(self)
@@ -211,10 +217,23 @@ class MainWindow(QMainWindow):
     def _flush_filmstrip_request(self) -> None:
         if not self.sources:
             return
+        kfs = list(self.keyframes) if self._keyframes_ready else None
         self._filmstrip_loader.request(
             self.sources[0].path, self._pending_filmstrip_t, self._frame_interval(),
-            self.sources[0].duration, self.filmstrip.count,
+            self.sources[0].duration, self.filmstrip.count, kfs,
         )
+        # 记录本次刷新对应的中心关键帧，播放时据此判断是否需要跟随刷新
+        if kfs:
+            self._filmstrip_play_center = self._nearest_keyframe_time(
+                kfs, self._pending_filmstrip_t
+            )
+        self._last_filmstrip_refresh = time.monotonic()
+
+    @staticmethod
+    def _nearest_keyframe_time(keyframes: List[float], t: float) -> float:
+        idx = bisect.bisect_left(keyframes, t)
+        candidates = [keyframes[i] for i in (idx - 1, idx) if 0 <= i < len(keyframes)]
+        return min(candidates, key=lambda v: abs(v - t)) if candidates else -1.0
 
     def _on_filmstrip_clicked(self, t: float) -> None:
         """点击帧预览：暂停并跳转到该帧，同时把它作为中心帧重新生成预览条。"""
@@ -523,8 +542,11 @@ class MainWindow(QMainWindow):
         layout.addWidget(label)
         prev = QPushButton("◀")
         nxt = QPushButton("▶")
-        prev.setFixedWidth(ui_px(30))
-        nxt.setFixedWidth(ui_px(30))
+        # 原尺寸为宽 30 / 高约 24 逻辑像素；缩到约 80% 后为 24×20，
+        # 配合下面的 stepButton 样式减小内边距，箭头仍保持清晰可点。
+        for button in (prev, nxt):
+            button.setObjectName("stepButton")
+            button.setFixedSize(ui_px(24), ui_px(20))
         prev.clicked.connect(lambda: self.step(-1, mode))
         nxt.clicked.connect(lambda: self.step(1, mode))
         layout.addWidget(prev)
@@ -719,6 +741,39 @@ class MainWindow(QMainWindow):
             show_warning(self, tr("提示"), str(exc))
             return
 
+        # 先停掉上一次的扫描线程
+        if self._key_loader and self._key_loader.isRunning():
+            self._key_loader.stop()
+            self._key_loader.wait(2000)
+
+        # 模态扫描关键帧：扫描期间不允许操作软件；点「停止」则取消打开。
+        dlg = ScanProgressDialog(os.path.basename(path), self)
+        loader = KeyframeLoader(path, source.duration, self)
+        result: dict = {"frames": None}
+
+        def on_progress(value: int) -> None:
+            dlg.set_progress(value)
+
+        def on_finished(frames: List[float]) -> None:
+            result["frames"] = frames
+            dlg.accept()
+
+        def on_stopped() -> None:
+            loader.stop()
+
+        dlg.stopped.connect(on_stopped)
+        dlg.rejected.connect(on_stopped)   # 点标题栏 X 关闭也算取消
+        loader.progress.connect(on_progress)
+        loader.finished_load.connect(on_finished)
+        loader.start()
+        dlg.exec()   # 模态，阻塞直到扫描完成或用户点「停止」
+        if result["frames"] is None:
+            # 用户点了「停止」：取消扫描并放弃打开（界面保持打开前的状态）
+            if loader.isRunning():
+                loader.wait(2000)
+            log_info(f"取消打开视频: {path}")
+            return
+
         self.player.stop()
         self._video_page_ready = False
         self.sources = [source]
@@ -744,21 +799,30 @@ class MainWindow(QMainWindow):
         self.edit_out.setSeconds(self.out_point)
         self.frame_view.clear()
         self.filmstrip.clear()
-        self.seek(0)   # 已包含静帧与帧预览条刷新
+        self.seek(0)   # 先按逐帧模式刷新静帧与帧预览条
         self._update_segment_ui()
         self._update_track_ui()
 
-        if self._key_loader and self._key_loader.isRunning():
-            self._key_loader.terminate()
-        self._key_loader = KeyframeLoader(path, self)
-        self._key_loader.finished_load.connect(self._on_keyframes)
-        self._key_loader.start()
+        # 扫描已完成，直接应用结果（不再异步启动 loader）
+        self._key_loader = loader
+        self._on_keyframes(result["frames"])
 
     def _on_keyframes(self, frames: List[float]) -> None:
         self.keyframes = frames
         self._keyframes_ready = True
-        self.timeline.canvas.keyframes = frames
+        # 时间轴只需有限个标记点；完整列表仍保留在 self.keyframes 供
+        # 无损切割吸附与帧预览精确定位使用。长片（如上万点）全部绘制会
+        # 让播放头每次移动都重画上万条线，直接拖垮界面。
+        display = frames
+        if len(frames) > 2000:
+            step = (len(frames) - 1) / 1999.0
+            display = [frames[int(round(i * step))] for i in range(2000)]
+        self.timeline.canvas.keyframes = display
         self.timeline.canvas.update()
+        # 扫描完成后无条件切到关键帧预览：即使正在播放，也要把此前逐帧模式
+        # 的预览条换成真实关键帧。批量抽帧在后台线程进行，不阻塞播放。
+        self._filmstrip_play_center = -1.0
+        self._request_filmstrip()
 
     def toggle_play(self) -> None:
         if self.player.playbackState() == QMediaPlayer.PlaybackState.PlayingState:
@@ -794,6 +858,33 @@ class MainWindow(QMainWindow):
             self._updating_slider = False
         self.timeline.setPlayhead(self.current_time)
         self._update_time_label()
+        self._maybe_follow_filmstrip()
+
+    def _maybe_follow_filmstrip(self) -> None:
+        """播放时让帧预览跟随播放头滚动。
+
+        关键帧就绪后以最近的真实关键帧为单位跳格：只有播放头跨过新关键帧、
+        且距上次刷新超过节流间隔时才抽帧，因此不会每帧都启动 ffmpeg。
+        关键帧扫描期间（大文件可能十几秒）先用逐帧模式按整秒跳格顶上，
+        避免预览条在扫描完成前一直静止。
+        """
+        if self.player.playbackState() != QMediaPlayer.PlaybackState.PlayingState:
+            return
+        if not self.sources:
+            return
+        now = time.monotonic()
+        if not self._keyframes_ready or not self.keyframes:
+            # 扫描未完成：逐帧模式按整秒跟随，1 秒节流避免与扫描抢 IO
+            if now - self._last_filmstrip_refresh < 1.0:
+                return
+            self._request_filmstrip()
+            return
+        if now - self._last_filmstrip_refresh < 0.25:
+            return
+        center = self._nearest_keyframe_time(self.keyframes, self.current_time)
+        if center < 0 or abs(center - self._filmstrip_play_center) < 1e-6:
+            return
+        self._request_filmstrip(center)
 
     def _on_playback_state(self, state) -> None:
         playing = state == QMediaPlayer.PlaybackState.PlayingState
@@ -1038,11 +1129,11 @@ class MainWindow(QMainWindow):
         dialog = SettingsDialog(
             self.app_settings.output_dir(), self.app_settings.language(),
             self.app_settings.theme(), self.app_settings.allow_segment_overlap(),
-            old_mode, old_percent, self,
+            old_mode, old_percent, self.app_settings.log_retention_days(), self,
         )
         if dialog.exec() == QDialog.DialogCode.Accepted:
             (output_dir, language, theme, allow_overlap,
-             scale_mode, scale_percent) = dialog.values()
+             scale_mode, scale_percent, log_days) = dialog.values()
             if not output_dir:
                 output_dir = default_output_dir()
             os.makedirs(output_dir, exist_ok=True)
@@ -1052,6 +1143,9 @@ class MainWindow(QMainWindow):
             self.app_settings.set_allow_segment_overlap(allow_overlap)
             self.app_settings.set_ui_scale_mode(scale_mode)
             self.app_settings.set_ui_scale_percent(scale_percent)
+            self.app_settings.set_log_retention_days(log_days)
+            removed = cleanup_old_logs(log_days)
+            log_info(f"设置保存后清理过期日志 {removed} 个（有效期 {log_days} 天）")
             set_language(language)
             self._apply_appearance(theme, scale_mode, scale_percent,
                                    old_mode, old_percent)
@@ -1088,8 +1182,9 @@ class MainWindow(QMainWindow):
             )
 
     def open_logs(self) -> None:
-        cleanup_old_logs(30)
-        dialog = LogDialog(self)
+        days = self.app_settings.log_retention_days()
+        cleanup_old_logs(days)
+        dialog = LogDialog(self, days)
         dialog.exec()
 
     def open_export_dialog(self) -> None:
@@ -1130,7 +1225,10 @@ class MainWindow(QMainWindow):
         self._taskbar.set_hwnd(int(self.winId()))
         self._taskbar.set_state(self._taskbar.TBPF_NORMAL)
         self._taskbar.set_value(0)
-        self._worker = ExportWorker(settings, list(self.sources), list(self.segments), list(self.chapters), self)
+        self._worker = ExportWorker(
+            settings, list(self.sources), list(self.segments), list(self.chapters),
+            list(self.keyframes) if self._keyframes_ready else [], self,
+        )
         self._worker.progress.connect(self._on_export_progress)
         self._worker.succeeded.connect(self._on_export_done)
         self._worker.failed.connect(self._on_export_failed)
@@ -1236,7 +1334,8 @@ class MainWindow(QMainWindow):
         self._preview_loader.stop()
         self._filmstrip_loader.stop()
         if self._key_loader and self._key_loader.isRunning():
-            self._key_loader.terminate()
+            self._key_loader.stop()
+            self._key_loader.wait(2000)
         if self._worker and self._worker.isRunning():
             self._worker.cancel()
             self._worker.wait(3000)
