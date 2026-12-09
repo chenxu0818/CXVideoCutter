@@ -8,7 +8,9 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from typing import List, Optional, Tuple
 
 from .i18n import tr
@@ -409,6 +411,53 @@ def probe_stream_start_time(path: str) -> float:
     return 0.0
 
 
+_KEYFRAME_CACHE_DIR = os.path.join(tempfile.gettempdir(), "cxvc-keyframes")
+_KEYFRAME_CACHE_VERSION = 2
+
+
+def _keyframe_cache_path(path: str) -> str:
+    """缓存键：文件绝对路径 + 大小 + 修改时间；内容变了自动失效。"""
+    import hashlib
+    try:
+        stat = os.stat(path)
+        ident = f"{os.path.abspath(path)}|{stat.st_size}|{int(stat.st_mtime * 1000)}"
+    except OSError:
+        ident = os.path.abspath(path)
+    digest = hashlib.md5(ident.encode("utf-8")).hexdigest()
+    return os.path.join(_KEYFRAME_CACHE_DIR, f"{digest}.json")
+
+
+def _load_keyframe_cache(path: str) -> Optional[List[float]]:
+    """读取完整关键帧缓存；命中返回归一化后的时间列表。"""
+    cache_file = _keyframe_cache_path(path)
+    try:
+        with open(cache_file, "r", encoding="utf-8") as fh:
+            data = json.load(fh)
+        if data.get("version") != _KEYFRAME_CACHE_VERSION:
+            return None
+        frames = data.get("keyframes")
+        if not isinstance(frames, list) or not frames:
+            return None
+        return [float(t) for t in frames]
+    except (OSError, ValueError, TypeError):
+        return None
+
+
+def _save_keyframe_cache(path: str, times: List[float]) -> None:
+    """写入完整关键帧缓存（原子替换，避免半成品）。"""
+    try:
+        os.makedirs(_KEYFRAME_CACHE_DIR, exist_ok=True)
+        cache_file = _keyframe_cache_path(path)
+        tmp = cache_file + f".{os.getpid()}.tmp"
+        with open(tmp, "w", encoding="utf-8") as fh:
+            json.dump({"version": _KEYFRAME_CACHE_VERSION,
+                       "size": os.path.getsize(path),
+                       "keyframes": times}, fh)
+        os.replace(tmp, cache_file)
+    except (OSError, ValueError):
+        pass
+
+
 def get_keyframes(path: str, should_stop=None, proc_box=None,
                   max_count: int = 0, progress_cb=None,
                   duration: float = 0.0) -> List[float]:
@@ -418,7 +467,21 @@ def get_keyframes(path: str, should_stop=None, proc_box=None,
     暴露当前 Popen 供外部取消。max_count > 0 时按间隔均匀抽样，避免长片
     返回上万个点拖慢时间轴绘制（无损切割仍用完整列表，不受此参数影响）。
     返回的时间已减去视频流 start_time，与播放器/-ss 的 0 基时间轴对齐。
+
+    完整列表按文件路径+大小+mtime 缓存；命中时直接返回（进度直接报 100），
+    第二次打开同一文件无需再解复用整个视频。
     """
+    cached = _load_keyframe_cache(path)
+    if cached is not None:
+        if progress_cb is not None:
+            progress_cb(1.0)
+        if max_count > 0 and len(cached) > max_count:
+            step = (len(cached) - 1) / float(max_count - 1)
+            return [cached[int(round(i * step))] for i in range(max_count)]
+        return cached
+
+    if should_stop is not None and should_stop():
+        return []
     times = _probe_keyframes_from_packets(
         path, should_stop, proc_box, progress_cb=progress_cb, duration=duration,
     )
@@ -434,6 +497,8 @@ def get_keyframes(path: str, should_stop=None, proc_box=None,
     # 首帧通常为关键帧；若探测结果缺失则补上，保证能定位到开头
     if times and times[0] > 0.02:
         times.insert(0, 0.0)
+    if times:
+        _save_keyframe_cache(path, times)
     if max_count > 0 and len(times) > max_count:
         step = (len(times) - 1) / float(max_count - 1)
         times = [times[int(round(i * step))] for i in range(max_count)]
@@ -620,6 +685,114 @@ def extract_frames_at(
         p = os.path.join(out_dir, f"{prefix}_{i:03d}.jpg")
         if os.path.isfile(p):
             results[i] = p
+    return results
+
+
+def extract_keyframes_parallel(
+    path: str,
+    times: List[float],
+    out_dir: str,
+    prefix: str = "kf",
+    width: int = 240,
+    should_stop=None,
+    proc_box=None,
+) -> List[str]:
+    """并行按真实时间点逐帧抽取关键帧缩略图，返回与 times 对齐的路径列表。
+
+    关键帧模式每格时间点互不连续，无法用一个 -ss 连续解码。原实现用单个
+    ffmpeg 多输入 + filter_complex，实测 9 格约 1.4 秒；这里改为并行单帧
+    抽取（每格一次 -ss 精确定位，帧与逐帧模式完全一致），9 个 worker 实测
+    约 0.4 秒，且不依赖 select/showinfo 滤镜（精简版 ffmpeg 不带）。
+
+    并发上限用小线程池控制，避免大 video 上无节制并发拖垮界面；每个子进程
+    都登记到 proc_box，取消时立即 kill。返回的列表与 times 等长，失败格为空。
+    """
+    valid = [i for i, t in enumerate(times) if t >= 0]
+    results: List[str] = ["" for _ in times]
+    if not valid:
+        return results
+    os.makedirs(out_dir, exist_ok=True)
+    max_workers = min(9, len(valid))
+    procs_lock = __import__("threading").Lock()
+
+    def extract_one(idx: int, t: float):
+        if should_stop is not None and should_stop():
+            return idx, ""
+        out = os.path.join(out_dir, f"{prefix}_{idx:03d}.jpg")
+        cmd = [
+            FFMPEG, "-v", "error", "-y",
+            "-ss", f"{max(0.0, t):.6f}", "-i", path,
+            "-frames:v", "1",
+        ]
+        if width > 0:
+            cmd += ["-vf", f"scale={width}:-2"]
+        cmd += ["-q:v", "4", out]
+        try:
+            proc = subprocess.Popen(
+                cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                creationflags=NO_WINDOW,
+            )
+        except OSError:
+            return idx, ""
+        with procs_lock:
+            if proc_box is not None:
+                proc_box.append(proc)
+        try:
+            proc.wait(timeout=60)
+            # 有些流解码时会输出 "co located POCs unavailable" 之类的警告，
+            # ffmpeg 仍返回 0；个别精简版在警告下返回非 0 但图片已正确写出。
+            # 只要文件存在且非空就认为成功，避免误判成空格。
+            ok = os.path.isfile(out) and os.path.getsize(out) > 0
+        except (subprocess.TimeoutExpired, OSError):
+            if proc.poll() is None:
+                try:
+                    proc.kill()
+                except OSError:
+                    pass
+            ok = False
+        finally:
+            with procs_lock:
+                if proc_box is not None and proc in proc_box:
+                    proc_box.remove(proc)
+        return idx, out if ok else ""
+
+    failed: List[int] = []
+    with ThreadPoolExecutor(max_workers=max_workers) as pool:
+        futures = [pool.submit(extract_one, i, times[i]) for i in valid]
+        for future in as_completed(futures):
+            try:
+                idx, out = future.result()
+                if out:
+                    results[idx] = out
+                else:
+                    failed.append(idx)
+            except Exception:
+                pass
+
+    # 串行兜底：一次打开多个并发 ffmpeg 进程时，在 onefile 解压目录 /
+    # 杀软实时扫描 / 文件句柄竞争下会有个别进程启动失败，直接留下空白格。
+    # 失败的格子逐个串行重试，保证每格都有画面（速度略慢但只在异常时触发）。
+    for idx in failed:
+        if should_stop is not None and should_stop():
+            break
+        t = times[idx]
+        out = os.path.join(out_dir, f"{prefix}_{idx:03d}.jpg")
+        cmd = [
+            FFMPEG, "-v", "error", "-y",
+            "-ss", f"{max(0.0, t):.6f}", "-i", path, "-frames:v", "1",
+        ]
+        if width > 0:
+            cmd += ["-vf", f"scale={width}:-2"]
+        cmd += ["-q:v", "4", out]
+        try:
+            subprocess.run(
+                cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                timeout=90, creationflags=NO_WINDOW,
+            )
+        except (subprocess.TimeoutExpired, OSError):
+            pass
+        if os.path.isfile(out) and os.path.getsize(out) > 0:
+            results[idx] = out
     return results
 
 

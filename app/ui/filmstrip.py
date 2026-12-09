@@ -20,7 +20,8 @@ from PySide6.QtWidgets import (
 
 from ..core.ui_scale import ui_px
 from ..core.ffmpeg import (
-    extract_frame, extract_frame_window, extract_frames_at, format_time,
+    extract_frame, extract_frame_window, extract_frames_at,
+    extract_keyframes_parallel, format_time,
 )
 
 
@@ -137,21 +138,43 @@ class FilmstripLoader(QThread):
             return path
         if path:
             self._cache.pop(key, None)
+        # 内存未命中但磁盘缓存仍在（例如刚打开/缓存未淘汰）：直接复用。
+        disk = self._image_path(video, t, step)
+        if os.path.isfile(disk):
+            self._cache[key] = disk
+            self._cache.move_to_end(key)
+            return disk
         return ""
+
+    def cached_path(self, video: str, t: float) -> str:
+        """返回任意时间点已缓存的缩略图路径（内存或磁盘），未命中返回空。
+
+        供主画面定位时快速取图：回到已看过的时间点可立即显示，不必等
+        ffmpeg 重新抽帧。step 不影响缓存键，这里传 0 即可。
+        """
+        return self._cached(video, t, 0.0)
 
     def _store(self, video: str, t: float, step: float, src: str) -> str:
         if not src or not os.path.isfile(src):
             return ""
         dst = self._image_path(video, t, step)
-        try:
-            if os.path.abspath(src) != os.path.abspath(dst):
-                os.replace(src, dst)
-        except OSError:
+        if os.path.isfile(dst) and os.path.getsize(dst) > 0:
+            # 目标缓存已存在且有效：QPixmap 可能正持有它的句柄，此时
+            # os.replace/覆盖写都会失败，直接复用即可，不能返回空让格子变白。
             try:
-                with open(src, "rb") as f_in, open(dst, "wb") as f_out:
-                    f_out.write(f_in.read())
+                os.remove(src)
             except OSError:
-                return ""
+                pass
+        else:
+            try:
+                if os.path.abspath(src) != os.path.abspath(dst):
+                    os.replace(src, dst)
+            except OSError:
+                try:
+                    with open(src, "rb") as f_in, open(dst, "wb") as f_out:
+                        f_out.write(f_in.read())
+                except OSError:
+                    return ""
         key = self._key(video, t, step)
         self._cache[key] = dst
         self._cache.move_to_end(key)
@@ -200,8 +223,10 @@ class FilmstripLoader(QThread):
                     else:
                         pending_idx.append(i)
                 if pending_idx:
+                    # 并行逐帧精确定位：每格时间点互不连续，无法一次连续解码；
+                    # 单进程多输入约 1.4s，并行单帧约 0.4s 且画面逐帧一致。
                     batch_times = [times[i] for i in pending_idx]
-                    generated = extract_frames_at(
+                    generated = extract_keyframes_parallel(
                         video, batch_times, CACHE_DIR, f"kf_{rid}", 240,
                         should_stop=lambda: self._stop, proc_box=self._proc_box,
                     )

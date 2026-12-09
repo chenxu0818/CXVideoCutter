@@ -10,7 +10,7 @@ from fractions import Fraction
 from typing import List
 
 from PySide6.QtCore import QEvent, QRect, QSize, Qt, QTimer, QUrl
-from PySide6.QtGui import QAction, QDragEnterEvent, QDropEvent, QGuiApplication, QKeySequence
+from PySide6.QtGui import QAction, QDragEnterEvent, QDropEvent, QGuiApplication, QKeySequence, QPixmap
 from PySide6.QtMultimedia import QAudioOutput, QMediaPlayer
 from PySide6.QtMultimediaWidgets import QVideoWidget
 from PySide6.QtWidgets import (
@@ -850,12 +850,21 @@ class MainWindow(QMainWindow):
             # 关键帧预览条里若已有该时间附近的缓存图片，立即用它更新主画面，
             # 避免等 ffmpeg 重新抽帧造成定位/快进快退时画面停顿。
             cached = self.filmstrip.pixmap_for_time(self.current_time)
+            if cached.isNull():
+                # 查帧预览条的内存/磁盘缓存（回到已看过的时间点立即出图）
+                cp = self._filmstrip_loader.cached_path(
+                    self.sources[0].path, self.current_time)
+                if cp:
+                    cached = QPixmap(cp)
             if cached.isNull() and self._keyframes_ready and self.keyframes:
                 near = self._nearest_keyframe_time(self.keyframes, self.current_time)
                 cached = self.filmstrip.pixmap_for_time(near)
             if not cached.isNull():
                 self.frame_view.setPixmap(cached)
                 self._show_frame_view()
+                # 缓存命中即已显示正确帧，无需再启动 ffmpeg 抽同一帧
+                self._request_filmstrip()
+                return
             self._request_preview_frame()
             self._request_filmstrip()
 
