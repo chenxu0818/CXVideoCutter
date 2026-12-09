@@ -178,11 +178,58 @@ def _starfield_image() -> str:
     return path
 
 
+_CHECK_PATHS: dict = {}
+
+
+def _indicator_image(kind: str, color: str) -> str:
+    """生成勾选标记图片（对勾 / 实心圆点），供 QSS indicator:checked 使用。
+
+    选中态由原来的「整块实心填充」改为「透明底 + 勾选符号」，更贴近常见
+    的 checkbox/radio 观感。按主题色缓存，主题切换时自动重新生成。
+    """
+    cache_key = (kind, color)
+    cached = _CHECK_PATHS.get(cache_key)
+    if cached and os.path.isfile(cached):
+        return cached
+    from PySide6.QtCore import Qt
+    from PySide6.QtGui import QColor, QImage, QPainter, QPen
+
+    size = 32
+    image = QImage(size, size, QImage.Format.Format_ARGB32)
+    image.fill(Qt.GlobalColor.transparent)
+    painter = QPainter(image)
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+    col = QColor(color)
+    if kind == "radio":
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(col)
+        painter.drawEllipse(6, 6, 20, 20)
+    else:  # check：白色对勾
+        pen = QPen(col)
+        pen.setWidthF(3.4)
+        pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+        pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+        painter.setPen(pen)
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        painter.drawLine(7, 17, 13, 23)
+        painter.drawLine(13, 23, 25, 10)
+    painter.end()
+    path = os.path.join(tempfile.gettempdir(), f"cxvc_indicator_{kind}_{color.lstrip('#')}.png")
+    image.save(path)
+    _CHECK_PATHS[cache_key] = path
+    return path
+
+
 def build_stylesheet(code: str | None = None) -> str:
     """生成可设置到 QApplication 的全局样式表。"""
     key = code if code in THEMES else _current
     p = THEMES[key]["palette"]
     extra_css = THEMES[key].get("extra_css", "")
+    try:
+        check_url = Path(_indicator_image("check", p["accent_text"])).as_posix()
+        radio_url = Path(_indicator_image("radio", p["accent"])).as_posix()
+    except Exception:
+        check_url = radio_url = ""
     star_css = ""
     if THEMES[key].get("starfield"):
         try:
@@ -208,11 +255,13 @@ def build_stylesheet(code: str | None = None) -> str:
     QComboBox::drop-down {{ border: none; }}
     QComboBox QAbstractItemView {{ background: {p['menu']}; color: {p['text']}; border: 1px solid {p['border']}; }}
     QCheckBox, QRadioButton {{ color: {p['text']}; }}
-    QCheckBox::indicator, QRadioButton::indicator {{ width: 14px; height: 14px; border: 1px solid {p['border']}; border-radius: 3px; background: {p['input']}; }}
-    QCheckBox::indicator:checked, QRadioButton::indicator:checked {{ background: {p['accent']}; border-color: {p['accent_hover']}; }}
+    QCheckBox::indicator {{ width: 14px; height: 14px; border: 1px solid {p['border']}; border-radius: 3px; background: transparent; }}
+    QRadioButton::indicator {{ width: 14px; height: 14px; border: 1px solid {p['border']}; border-radius: 7px; background: transparent; }}
+    QCheckBox::indicator:checked {{ border: 1px solid {p['accent']}; background: {p['accent']}; image: url({check_url}); }}
+    QRadioButton::indicator:checked {{ border: 1px solid {p['accent']}; background: {p['input']}; image: url({radio_url}); }}
     /* QTreeWidget 的勾选指示器在 macOS 上必须显式指定样式，否则原生样式不绘制 */
-    QTreeWidget::indicator {{ width: 14px; height: 14px; border: 1px solid {p['border']}; border-radius: 3px; background: {p['input']}; }}
-    QTreeWidget::indicator:checked {{ background: {p['accent']}; border-color: {p['accent_hover']}; }}
+    QTreeWidget::indicator {{ width: 14px; height: 14px; border: 1px solid {p['border']}; border-radius: 3px; background: transparent; }}
+    QTreeWidget::indicator:checked {{ border: 1px solid {p['accent']}; background: {p['accent']}; image: url({check_url}); }}
     QTreeWidget::indicator:unchecked:hover {{ border-color: {p['accent']}; }}
     QSlider::groove:horizontal {{ background: {p['border']}; height: 4px; border-radius: 2px; }}
     QSlider::handle:horizontal {{ background: {p['accent']}; width: 12px; height: 12px; margin: -4px 0; border-radius: 6px; border: none; }}

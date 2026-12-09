@@ -847,6 +847,15 @@ class MainWindow(QMainWindow):
         self._update_time_label()
         # 暂停/停止时刷新静帧；播放时由 QVideoWidget 显示实时画面
         if self.player.playbackState() != QMediaPlayer.PlaybackState.PlayingState or force_filmstrip:
+            # 关键帧预览条里若已有该时间附近的缓存图片，立即用它更新主画面，
+            # 避免等 ffmpeg 重新抽帧造成定位/快进快退时画面停顿。
+            cached = self.filmstrip.pixmap_for_time(self.current_time)
+            if cached.isNull() and self._keyframes_ready and self.keyframes:
+                near = self._nearest_keyframe_time(self.keyframes, self.current_time)
+                cached = self.filmstrip.pixmap_for_time(near)
+            if not cached.isNull():
+                self.frame_view.setPixmap(cached)
+                self._show_frame_view()
             self._request_preview_frame()
             self._request_filmstrip()
 
@@ -1006,6 +1015,9 @@ class MainWindow(QMainWindow):
         seg = Segment(start=start, end=end, id=self._next_segment_id)
         self._next_segment_id += 1
         self.segments.append(seg)
+        # 按片段开始时间排序：允许先选后面的片段再补选前面的，
+        # 列表与导出顺序都按时间轴先后，而不是添加顺序。
+        self.segments.sort(key=lambda s: s.start)
         self._update_segment_ui()
         self._thumb_loader.add(seg.id, self.sources[0].path, seg.start)
 

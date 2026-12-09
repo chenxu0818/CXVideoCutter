@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -128,6 +129,74 @@ def _int(value, default: int = 0) -> int:
 # ffprobe
 # ---------------------------------------------------------------------------
 
+# MPEG audio 帧头 layer 字段 -> ffprobe codec_name。
+# 内置 ffprobe 9.1 缺少 MPEG audio 解码描述，常把 layer 2 误报成 mp3（且
+# codec_long_name=unknown）；官方 ffprobe 也可能把 layer 1 误读成 mp3。
+# 唯一可靠依据是帧头里的 layer 位（与 MediaInfo 的 "Format profile: Layer 2"
+# 一致）：01=Layer III(mp3)，10=Layer II(mp2)，11=Layer I(mp1)。
+_MPEG_LAYER_CODEC = {1: "mp3", 2: "mp2", 3: "mp1"}
+_MPEG_AUDIO_CODECS = frozenset(("mp1", "mp2", "mp3"))
+
+# ffprobe -show_data 的 hexdump：偏移后跟若干 4 位十六进制字节组，再跟 ASCII 列。
+_HEXDUMP_LINE = re.compile(r"^\s*[0-9a-fA-F]{8}:\s+((?:[0-9a-fA-F]{2,4}\s+)*[0-9a-fA-F]{2,4})")
+
+
+def _layer_from_frame_header(header: bytes) -> str:
+    """解析 3 字节 MPEG audio 帧头，返回 mp1/mp2/mp3；非 MPEG 帧返回空。
+
+    帧头：11 位同步字(0xFFE) + 2 位版本 + 2 位 layer + 1 位 CRC + 4 位码率
+    + 2 位采样率 + ...。版本=01 是保留值；码率 0000/1111 与采样率=11 非法。
+    """
+    if len(header) < 3 or header[0] != 0xFF or (header[1] & 0xE0) != 0xE0:
+        return ""
+    b1, b2 = header[1], header[2]
+    version = (b1 >> 3) & 0x03
+    layer = (b1 >> 1) & 0x03
+    bitrate = (b2 >> 4) & 0x0F
+    sr_idx = (b2 >> 2) & 0x03
+    if version == 1 or layer == 0 or bitrate in (0, 15) or sr_idx == 3:
+        return ""
+    return _MPEG_LAYER_CODEC.get(layer, "")
+
+
+def _detect_mpeg_audio_layer(path: str, audio_stream: int = 0) -> str:
+    """读取音频流首个包的真实帧头，按 layer 判定 mp1/mp2/mp3。
+
+    直接从 ffprobe 已解复用的音频包取数据，避开 TS 流里大量伪同步字：
+    扫描原始文件字节会把 PES/TS 头或视频数据里的 0xFFE 误判为音频帧头
+    （例如同一批 MP2 文件里有的被判成 mp1、有的判成 mp3）。
+    """
+    cmd = [
+        FFPROBE, "-v", "error", "-select_streams", f"a:{audio_stream}",
+        "-read_intervals", "%+1", "-show_entries", "packet=data",
+        "-show_data", "-of", "json", path,
+    ]
+    try:
+        proc = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8",
+                              errors="replace", timeout=30, creationflags=NO_WINDOW)
+        if proc.returncode != 0:
+            return ""
+        payload = json.loads(proc.stdout)
+    except (subprocess.TimeoutExpired, OSError, ValueError):
+        return ""
+    for packet in payload.get("packets", []) or []:
+        hexdump = packet.get("data", "") or ""
+        raw = bytearray()
+        for line in hexdump.splitlines():
+            match = _HEXDUMP_LINE.match(line)
+            if match:
+                try:
+                    raw.extend(bytes.fromhex(match.group(1)))
+                except ValueError:
+                    pass
+        # 音频包首字节就是 MPEG 帧头；再向后找几个位置兼容 PES 前缀。
+        for i in range(min(len(raw) - 2, 64)):
+            codec = _layer_from_frame_header(raw[i:i + 3])
+            if codec:
+                return codec
+    return ""
+
+
 def probe_media(path: str, input_index: int = 0) -> MediaSource:
     """探测文件信息，返回 MediaSource。失败时抛出异常。"""
     cmd = [FFPROBE, "-v", "error", "-show_format", "-show_streams", "-of", "json", path]
@@ -139,15 +208,28 @@ def probe_media(path: str, input_index: int = 0) -> MediaSource:
 
     fmt = data.get("format", {}) or {}
     duration = _float(fmt.get("duration"))
+
     streams: List[StreamInfo] = []
+    audio_index = -1
     for st in data.get("streams", []) or []:
         tags = st.get("tags", {}) or {}
         disp = st.get("disposition", {}) or {}
+        codec_name = str(st.get("codec_name", "") or "")
+        if st.get("codec_type") == "audio":
+            audio_index += 1
+            # 所有 MPEG audio 一律按帧头 layer 判定（MediaInfo 的
+            # "Format profile: Layer N"）：Layer 1=MP1、2=MP2、3=MP3。
+            # 不依赖 codec_name / codec_long_name，内置 ffprobe 9.1 对这批
+            # MPEG 音轨统一报 mp3+unknown，官方 ffprobe 也可能误报。
+            if codec_name.lower() in _MPEG_AUDIO_CODECS:
+                layer_codec = _detect_mpeg_audio_layer(path, audio_index)
+                if layer_codec:
+                    codec_name = layer_codec
         streams.append(StreamInfo(
             index=_int(st.get("index")),
             input_index=input_index,
             codec_type=st.get("codec_type", ""),
-            codec_name=st.get("codec_name", ""),
+            codec_name=codec_name,
             width=_int(st.get("width")),
             height=_int(st.get("height")),
             r_frame_rate=st.get("r_frame_rate", ""),
