@@ -239,12 +239,9 @@ class MainWindow(QMainWindow):
         """点击帧预览：暂停并跳转到该帧，同时把它作为中心帧重新生成预览条。"""
         if self.player.playbackState() == QMediaPlayer.PlaybackState.PlayingState:
             self.player.pause()
+        # seek() 会先用帧条缩略图即时占位，随后自动请求全分辨率帧覆盖；
+        # 这里不能再把 240px 缩略图贴到主画面，否则画面会一直模糊。
         self.seek(t, force_filmstrip=True)
-        # 立即用帧预览里已缓存的图片更新主画面，不必等 ffmpeg 重新抽帧
-        cached = self.filmstrip.pixmap_for_time(t)
-        if not cached.isNull():
-            self.frame_view.setPixmap(cached)
-            self._show_frame_view()
 
     def _on_filmstrip_frames(self, rid: int, frames: list) -> None:
         if rid < self._filmstrip_applied_id or len(frames) != self.filmstrip.count:
@@ -860,11 +857,10 @@ class MainWindow(QMainWindow):
                 near = self._nearest_keyframe_time(self.keyframes, self.current_time)
                 cached = self.filmstrip.pixmap_for_time(near)
             if not cached.isNull():
+                # 帧条缓存只是 240px 缩略图，只能作为即时占位；
+                # 必须继续抽全分辨率帧覆盖，否则主画面会一直模糊。
                 self.frame_view.setPixmap(cached)
                 self._show_frame_view()
-                # 缓存命中即已显示正确帧，无需再启动 ffmpeg 抽同一帧
-                self._request_filmstrip()
-                return
             self._request_preview_frame()
             self._request_filmstrip()
 
