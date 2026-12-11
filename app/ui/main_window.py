@@ -25,6 +25,7 @@ from ..core.i18n import set_language, tr
 from ..core.logger import cleanup_old_logs, log_error, log_info
 from ..core.models import Chapter, MediaSource, Segment
 from ..core.paths import native_path
+from ..core.repair import detect_issues, repair_video, suggested_output
 from ..core.settings import AppSettings, default_output_dir
 from ..core.taskbar_progress import TaskbarProgress
 from ..core.theme import apply_theme, palette
@@ -39,6 +40,7 @@ from .helpers import FrameView, KeyframeLoader, PreviewFrameLoader, ThumbnailLoa
 from .icons import icon
 from .log_dialog import LogDialog
 from .msgbox import ask_yes_no, show_about, show_info, show_warning
+from .repair_dialog import RepairProgressDialog, RepairReportDialog
 from .scan_dialog import ScanProgressDialog
 from .segment_panel import SegmentPanel
 from .settings_dialog import SettingsDialog
@@ -259,6 +261,9 @@ class MainWindow(QMainWindow):
         self.act_open.setShortcut(QKeySequence("Ctrl+O"))
         self.act_open.triggered.connect(lambda: self.open_video())
         self.menu_file.addAction(self.act_open)
+        self.act_repair = QAction(tr("修复视频"), self)
+        self.act_repair.triggered.connect(lambda: self.repair_video_dialog())
+        self.menu_file.addAction(self.act_repair)
         self.act_audio = QAction(tr("添加外部音轨"), self)
         self.act_audio.triggered.connect(lambda: self.add_external("audio"))
         self.menu_file.addAction(self.act_audio)
@@ -718,6 +723,101 @@ class MainWindow(QMainWindow):
     AUDIO_EXTENSIONS = (".mp3", ".aac", ".m4a", ".flac", ".wav", ".ogg", ".opus", ".wma")
     SUBTITLE_EXTENSIONS = (".srt", ".ass", ".ssa", ".vtt")
 
+    def _run_repair_worker(self, worker, dlg, done_signal) -> tuple[bool, object]:
+        """模态运行检测/修复 worker，返回 (是否完成, 结果)。点停止或失败返回 False。"""
+        holder: dict = {"done": False, "value": None, "error": None}
+
+        def on_progress(value: int) -> None:
+            dlg.set_progress(value)
+
+        def on_done(value) -> None:
+            holder["done"] = True
+            holder["value"] = value
+            dlg.accept()
+
+        def on_failed(message: str) -> None:
+            holder["error"] = message
+            dlg.accept()
+
+        worker.progress.connect(on_progress)
+        done_signal.connect(on_done)
+        worker.failed.connect(on_failed)
+        dlg.stopped.connect(worker.stop)
+        dlg.rejected.connect(worker.stop)
+        worker.start()
+        dlg.exec()
+        worker.wait(1500)
+        return holder["done"], holder["error"] or holder["value"]
+
+    def _check_and_repair_on_open(self, path: str) -> tuple[str, bool]:
+        """打开前体检；用户确认修复则生成新文件并返回其路径。返回 (路径, 是否修复过)。"""
+        from .repair_worker import RepairWorker
+        dlg = RepairProgressDialog(os.path.basename(path), "detect", self)
+        worker = RepairWorker("detect", path, parent=self)
+        done, result = self._run_repair_worker(worker, dlg, worker.detected)
+        if not done or result is None:
+            return path, False
+        if not result.issues:
+            return path, False
+        report = RepairReportDialog(result, self)
+        if report.exec() != QDialog.DialogCode.Accepted:
+            return path, False
+        if not report.checked_issues:
+            return path, False
+
+        out = suggested_output(path)
+        if os.path.abspath(out) == os.path.abspath(path):
+            out = os.path.splitext(path)[0] + "_repaired" + os.path.splitext(path)[1]
+        dlg2 = RepairProgressDialog(os.path.basename(out), "repair", self)
+        worker2 = RepairWorker("repair", path, result=result, output=out, parent=self)
+        done2, value2 = self._run_repair_worker(worker2, dlg2, worker2.repaired)
+        if not done2 or not isinstance(value2, str) or not os.path.isfile(value2):
+            if worker2._cancelled():
+                return path, False
+            show_warning(self, tr("修复失败"), str(value2 or tr("修复过程中出现错误")))
+            return path, False
+        log_info(f"录制文件已修复: {path} -> {value2}")
+        show_info(self, tr("修复完成"),
+                  tr("已生成修复后的文件：\n{path}\n\n软件将打开修复后的版本。")
+                  .format(path=value2))
+        return value2, True
+
+    def repair_video_dialog(self) -> None:
+        """文件菜单：主动选择一个文件体检并修复。"""
+        path, _ = QFileDialog.getOpenFileName(
+            self, tr("选择要修复的视频"), "",
+            f"{tr('视频文件 (*.mp4 *.mkv *.mov *.avi *.ts *.flv *.webm *.m4v)')};;"
+            f"{tr('所有文件 (*.*)')}",
+        )
+        if not path:
+            return
+        path = native_path(path)
+        from .repair_worker import RepairWorker
+        dlg = RepairProgressDialog(os.path.basename(path), "detect", self)
+        worker = RepairWorker("detect", path, parent=self)
+        done, result = self._run_repair_worker(worker, dlg, worker.detected)
+        if not done or result is None:
+            return
+        report = RepairReportDialog(result, self)
+        if report.exec() != QDialog.DialogCode.Accepted:
+            return
+        if not report.checked_issues:
+            show_info(self, tr("无需修复"), tr("没有选择任何可修复的问题，文件保持不变。"))
+            return
+        out = suggested_output(path)
+        dlg2 = RepairProgressDialog(os.path.basename(out), "repair", self)
+        worker2 = RepairWorker("repair", path, result=result, output=out, parent=self)
+        done2, value2 = self._run_repair_worker(worker2, dlg2, worker2.repaired)
+        if not done2 or not isinstance(value2, str) or not os.path.isfile(value2):
+            if not worker2._cancelled():
+                show_warning(self, tr("修复失败"), str(value2 or tr("修复过程中出现错误")))
+            return
+        log_info(f"主动修复录制文件: {path} -> {value2}")
+        show_info(self, tr("修复完成"),
+                  tr("已生成修复后的文件：\n{path}").format(path=value2))
+        if ask_yes_no(self, tr("是否打开修复后的视频？"), tr("修复完成")):
+            self.open_video(value2)
+
     def open_video(self, path: str | None = None) -> None:
         if not path:
             path, _ = QFileDialog.getOpenFileName(
@@ -737,6 +837,16 @@ class MainWindow(QMainWindow):
             log_error(f"打开视频失败: {path} - {exc}")
             show_warning(self, tr("提示"), str(exc))
             return
+
+        # 打开前体检：发现可无损修复的录制问题时询问用户，修复后打开修复版
+        try:
+            new_path, repaired = self._check_and_repair_on_open(path)
+        except Exception as exc:
+            log_error(f"录制文件体检失败: {path} - {exc}")
+            new_path, repaired = path, False
+        if repaired:
+            path = new_path
+            source = probe_media(path, 0)
 
         # 先停掉上一次的扫描线程
         if self._key_loader and self._key_loader.isRunning():

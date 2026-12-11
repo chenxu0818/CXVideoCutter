@@ -12,6 +12,7 @@ A cross-platform video editing tool built on FFmpeg and PySide6. It focuses on l
 
 ## Features
 
+- Recording health check and repair: opening a video automatically checks for common IPTV/DVB recording issues (timestamp gaps, non-zero start time, non-monotonic DTS, incomplete audio tracks, transport errors, duration mismatch). When losslessly repairable issues are found, a dialog explains them and asks whether to repair. Repair only rewrites timestamps — picture and sound are never re-encoded — and the repaired file is opened automatically. The File menu also offers a manual repair entry for any video.
 - Multi-segment selection: add segments with the In / Out buttons or by dragging on the timeline. Supports frame-step, 1-second and 30-second seeking. Timeline dragging creates segments of at least 60 seconds (other selection methods are not restricted) to avoid accidental picks.
 - Frame strip: the number of preview frames adapts to the window size. Once keyframe scanning finishes, each thumbnail shows a real keyframe with its timestamp down to milliseconds; clicking a frame seeks to it.
 - Volume control: preview playback supports volume adjustment and mute.
@@ -39,13 +40,13 @@ A cross-platform video editing tool built on FFmpeg and PySide6. It focuses on l
 
 ## Download and install
 
-Current version: **v1.0.9**. Download the build for your platform from [Releases](https://github.com/chenxu0818/CXVideoCutter/releases) (all filenames include the version number):
+Current version: **v1.1.0**. Download the build for your platform from [Releases](https://github.com/chenxu0818/CXVideoCutter/releases) (all filenames include the version number):
 
 | Platform              | File                                     | Notes                          |
 | ------------------- | -------------------------------------- | ---------------------------- |
-| Windows x64         | `CXVideoCutter-v1.0.9-win-x64.exe`     | For 64-bit Windows             |
-| Windows ARM64       | `CXVideoCutter-v1.0.9-win-arm64.exe`   | For ARM64 Windows devices      |
-| macOS Apple Silicon | `CXVideoCutter-v1.0.9-macos-arm64.zip` | Unzip to get `CXVideoCutter.app` |
+| Windows x64         | `CXVideoCutter-v1.1.0-win-x64.exe`     | For 64-bit Windows             |
+| Windows ARM64       | `CXVideoCutter-v1.1.0-win-arm64.exe`   | For ARM64 Windows devices      |
+| macOS Apple Silicon | `CXVideoCutter-v1.1.0-macos-arm64.zip` | Unzip to get `CXVideoCutter.app` |
 
 On macOS, if Gatekeeper blocks the first launch, right-click the `.app` and choose Open, or allow it in System Settings → Privacy & Security. The release bundle is ad-hoc signed; notarization is still required for distribution to others.
 
