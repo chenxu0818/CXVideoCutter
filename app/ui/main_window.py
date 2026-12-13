@@ -294,6 +294,9 @@ class MainWindow(QMainWindow):
         self.menu_log.addAction(self.act_logs)
 
         self.menu_help = self.menuBar().addMenu(tr("帮助(&H)"))
+        self.act_update = QAction(tr("更新"), self)
+        self.act_update.triggered.connect(self._check_update)
+        self.menu_help.addAction(self.act_update)
         self.act_about = QAction(tr("关于"), self)
         self.act_about.triggered.connect(self._about)
         self.menu_help.addAction(self.act_about)
@@ -838,15 +841,23 @@ class MainWindow(QMainWindow):
             show_warning(self, tr("提示"), str(exc))
             return
 
-        # 打开前体检：发现可无损修复的录制问题时询问用户，修复后打开修复版
-        try:
-            new_path, repaired = self._check_and_repair_on_open(path)
-        except Exception as exc:
-            log_error(f"录制文件体检失败: {path} - {exc}")
-            new_path, repaired = path, False
-        if repaired:
-            path = new_path
-            source = probe_media(path, 0)
+        # 打开前先询问是否需要体检：选「是」才检测，选「否」直接打开原文件
+        do_check = ask_yes_no(
+            self,
+            tr("是否检测文件提示").format(name=os.path.basename(path)),
+            tr("录制文件体检"),
+            default_yes=True,
+        )
+        log_info(f"体检询问结果: {path} -> {'检测' if do_check else '跳过'}")
+        if do_check:
+            try:
+                new_path, repaired = self._check_and_repair_on_open(path)
+            except Exception as exc:
+                log_error(f"录制文件体检失败: {path} - {exc}")
+                new_path, repaired = path, False
+            if repaired:
+                path = new_path
+                source = probe_media(path, 0)
 
         # 先停掉上一次的扫描线程
         if self._key_loader and self._key_loader.isRunning():
@@ -1413,6 +1424,7 @@ class MainWindow(QMainWindow):
         self.act_clear.setText(tr("清空所有片段"))
         self.act_settings.setText(tr("设置"))
         self.act_logs.setText(tr("查看日志"))
+        self.act_update.setText(tr("更新"))
         self.act_about.setText(tr("关于"))
         self.btn_open.setText(tr("打开视频"))
         self.btn_export_top.setText(tr("导出"))
@@ -1439,6 +1451,12 @@ class MainWindow(QMainWindow):
         self.export_panel.retranslate()
         self.export_dialog.retranslate()
         self.timeline.canvas.update()
+
+    def _check_update(self) -> None:
+        """帮助 → 更新：打开更新弹窗，检查并下载新版。"""
+        from .update_dialog import UpdateDialog
+        dlg = UpdateDialog(self)
+        dlg.exec()
 
     def _about(self) -> None:
         about_text = tr("关于文本")

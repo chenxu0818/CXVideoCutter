@@ -7,7 +7,8 @@ Qt 的 QMessageBox.information()/warning()/about() 静态方法会使用 Qt 自�
 
 from __future__ import annotations
 
-from PySide6.QtWidgets import QDialogButtonBox, QMessageBox, QWidget
+from PySide6.QtCore import Qt
+from PySide6.QtWidgets import QApplication, QDialogButtonBox, QMessageBox, QWidget
 
 from ..core.i18n import tr
 
@@ -36,15 +37,26 @@ def show_warning(parent: QWidget | None, title: str, text: str) -> None:
     box.exec()
 
 
-def ask_yes_no(parent: QWidget | None, text: str, title: str | None = None) -> bool:
+def ask_yes_no(
+    parent: QWidget | None, text: str, title: str | None = None,
+    default_yes: bool = False,
+) -> bool:
     box = _make_box(
         parent, QMessageBox.Icon.Question, title or tr("提示"), text
     )
     btn_yes = box.addButton(tr("是"), QMessageBox.ButtonRole.YesRole)
     btn_no = box.addButton(tr("否"), QMessageBox.ButtonRole.NoRole)
-    box.setDefaultButton(btn_no)
+    box.setDefaultButton(btn_yes if default_yes else btn_no)
+    # 连续打开视频时，前一次模态框 exec() 结束只是隐藏、并未销毁，仍挂在
+    # parent 上。第二次 exec() 新框时若焦点/模态栈残留，新框可能不显示。
+    # 这里限制为窗口模态、并强制销毁本次对象，保证每次问询都是干净的模态循环。
+    box.setWindowModality(Qt.WindowModality.WindowModal)
     box.exec()
-    return box.clickedButton() is btn_yes
+    clicked = box.clickedButton() is btn_yes
+    box.hide()
+    box.deleteLater()
+    QApplication.processEvents()
+    return clicked
 
 
 def show_about(parent: QWidget | None, title: str, text: str) -> None:
