@@ -92,6 +92,21 @@ def _draw(painter: QPainter, name: str, size: int, color: QColor) -> None:
         else:
             painter.drawLine(c - s * 0.17, c + s * 0.37, c, c + s * 0.20)
             painter.drawLine(c, c + s * 0.20, c + s * 0.17, c + s * 0.37)
+    elif name == "trash":
+        # 垃圾桶：提手 + 盖子 + 桶身 + 三条竖纹
+        lid_y = c - s * 0.22
+        painter.drawLine(c - s * 0.10, lid_y - s * 0.06, c + s * 0.10, lid_y - s * 0.06)
+        painter.drawLine(c - s * 0.14, lid_y - s * 0.06, c - s * 0.10, lid_y)
+        painter.drawLine(c + s * 0.14, lid_y - s * 0.06, c + s * 0.10, lid_y)
+        painter.drawLine(c - s * 0.30, lid_y, c + s * 0.30, lid_y)
+        top = lid_y + s * 0.03
+        bottom = c + s * 0.32
+        painter.drawLine(c - s * 0.24, top, c - s * 0.18, bottom)
+        painter.drawLine(c + s * 0.24, top, c + s * 0.18, bottom)
+        painter.drawLine(c - s * 0.18, bottom, c + s * 0.18, bottom)
+        for dx in (-0.09, 0.0, 0.09):
+            painter.drawLine(c + s * dx, top + s * 0.05,
+                             c + s * dx * 0.85, bottom - s * 0.04)
     else:
         painter.drawEllipse(c, c, s * 0.36, s * 0.36)
 

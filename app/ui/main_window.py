@@ -637,7 +637,12 @@ class MainWindow(QMainWindow):
         self.position_slider.sliderMoved.connect(lambda v: self.seek(v / 1000.0))
         self.position_slider.userValueChanged.connect(lambda v: self.seek(v / 1000.0))
         self.segment_panel.removeRequested.connect(self.remove_segment)
-        self.segment_panel.locateRequested.connect(self._locate_segment)
+        self.segment_panel.locateStartRequested.connect(
+            lambda seg_id: self._locate_segment(seg_id, "start")
+        )
+        self.segment_panel.locateEndRequested.connect(
+            lambda seg_id: self._locate_segment(seg_id, "end")
+        )
         self.track_panel.addExternalRequested.connect(self.add_external)
         self.track_panel.removeTrackRequested.connect(self.remove_track)
         self.track_panel.addChapterRequested.connect(self.add_chapter)
@@ -1158,10 +1163,13 @@ class MainWindow(QMainWindow):
             self.segments = []
             self._update_segment_ui()
 
-    def _locate_segment(self, seg_id: int) -> None:
+    def _locate_segment(self, seg_id: int, which: str = "start") -> None:
         seg = next((s for s in self.segments if s.id == seg_id), None)
-        if seg:
-            self.seek(seg.start)
+        if not seg:
+            return
+        # 结束时间定位到结束帧：往前退一帧，保证落点仍在片段内的最后一帧
+        t = seg.end - self._frame_interval() if which == "end" else seg.start
+        self.seek(max(0.0, t))
 
     def _on_thumb_ready(self, seg_id: int, path: str) -> None:
         seg = next((s for s in self.segments if s.id == seg_id), None)

@@ -5,7 +5,7 @@ from __future__ import annotations
 import os
 from typing import List
 
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import QSize, Qt, Signal
 from PySide6.QtGui import QPixmap
 from PySide6.QtWidgets import (
     QAbstractItemView, QFrame, QHBoxLayout, QLabel, QListWidget,
@@ -16,11 +16,27 @@ from ..core.ui_scale import ui_px
 from ..core.ffmpeg import format_time
 from ..core.i18n import tr
 from ..core.models import Segment
+from .icons import icon as make_icon
+
+
+class _TimeLabel(QLabel):
+    """可双击的时间标签，用于定位到片段起点 / 终点。"""
+
+    doubleClicked = Signal()
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+
+    def mouseDoubleClickEvent(self, event):  # noqa: N802
+        self.doubleClicked.emit()
+        super().mouseDoubleClickEvent(event)
 
 
 class _SegmentItem(QFrame):
     removeClicked = Signal(int)
-    locateClicked = Signal(int)
+    locateStartClicked = Signal(int)
+    locateEndClicked = Signal(int)
 
     def __init__(self, segment: Segment, index: int, parent=None):
         super().__init__(parent)
@@ -45,29 +61,35 @@ class _SegmentItem(QFrame):
         self.title.setProperty("itemTitle", True)
         info.addWidget(self.title)
 
-        self.lbl_start = QLabel()
-        self.lbl_end = QLabel()
+        self.lbl_start = _TimeLabel()
+        self.lbl_end = _TimeLabel()
         self.lbl_duration = QLabel()
         for lbl in (self.lbl_start, self.lbl_end, self.lbl_duration):
             lbl.setProperty("small", True)
+        self.lbl_start.setToolTip(tr("双击定位到片段开始帧"))
+        self.lbl_end.setToolTip(tr("双击定位到片段结束帧"))
+        self.lbl_start.doubleClicked.connect(
+            lambda: self.locateStartClicked.emit(self.segment.id)
+        )
+        self.lbl_end.doubleClicked.connect(
+            lambda: self.locateEndClicked.emit(self.segment.id)
+        )
         info.addWidget(self.lbl_start)
         info.addWidget(self.lbl_end)
         info.addWidget(self.lbl_duration)
         info.addStretch(1)
         root.addLayout(info, 1)
 
-        btns = QVBoxLayout()
-        btns.setSpacing(4)
-        self.btn_locate = QPushButton(tr("定位"))
-        self.btn_locate.setFixedWidth(ui_px(44))
-        self.btn_remove = QPushButton(tr("删除"))
-        self.btn_remove.setFixedWidth(ui_px(44))
-        self.btn_locate.clicked.connect(lambda: self.locateClicked.emit(self.segment.id))
+        self.btn_remove = QPushButton()
+        self.btn_remove.setObjectName("iconButton")
+        self.btn_remove.setIcon(make_icon("trash", "#e5484d"))
+        self.btn_remove.setIconSize(
+            QSize(ui_px(18), ui_px(18))
+        )
+        self.btn_remove.setFixedSize(ui_px(28), ui_px(28))
+        self.btn_remove.setToolTip(tr("删除"))
         self.btn_remove.clicked.connect(lambda: self.removeClicked.emit(self.segment.id))
-        btns.addWidget(self.btn_locate)
-        btns.addWidget(self.btn_remove)
-        btns.addStretch(1)
-        root.addLayout(btns)
+        root.addWidget(self.btn_remove, 0, Qt.AlignmentFlag.AlignVCenter)
         self.refresh()
         # 列表在新增/删除片段时会整体重建，必须把已经异步加载好的缩略图恢复回来
         if segment.thumbnail and os.path.isfile(segment.thumbnail):
@@ -81,8 +103,9 @@ class _SegmentItem(QFrame):
 
     def retranslate(self) -> None:
         self.title.setText(f"{tr('片段 ')}{self.index + 1}")
-        self.btn_locate.setText(tr("定位"))
-        self.btn_remove.setText(tr("删除"))
+        self.lbl_start.setToolTip(tr("双击定位到片段开始帧"))
+        self.lbl_end.setToolTip(tr("双击定位到片段结束帧"))
+        self.btn_remove.setToolTip(tr("删除"))
         if self.thumb.pixmap() is None:
             self.thumb.setText(tr("无预览"))
         self.refresh()
@@ -102,7 +125,8 @@ class SegmentPanel(QWidget):
     """片段列表容器。"""
 
     removeRequested = Signal(int)
-    locateRequested = Signal(int)
+    locateStartRequested = Signal(int)
+    locateEndRequested = Signal(int)
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -153,7 +177,8 @@ class SegmentPanel(QWidget):
             item = QListWidgetItem(self.list)
             widget = _SegmentItem(seg, i, self.list)
             widget.removeClicked.connect(self.removeRequested.emit)
-            widget.locateClicked.connect(self.locateRequested.emit)
+            widget.locateStartClicked.connect(self.locateStartRequested.emit)
+            widget.locateEndClicked.connect(self.locateEndRequested.emit)
             item.setSizeHint(widget.sizeHint())
             self.list.addItem(item)
             self.list.setItemWidget(item, widget)

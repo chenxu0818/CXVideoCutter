@@ -1,4 +1,4 @@
-"""在线更新检查与下载（v1.1.1）。
+"""在线更新检查与下载（v1.1.2）。
 
 参考 CXPurePlayer 的同名模块：GitHub Releases API 取最新版，比较版本后
 下载 Windows x64 EXE 到 EXE 同目录，再询问是否退出并启动新版。网络操作
@@ -31,7 +31,7 @@ REPO_URL = f"https://github.com/{_REPO_OWNER}/{_REPO_NAME}"
 
 
 def version_tuple(text: str) -> tuple:
-    """把 v1.1.1 这类标签转成可比较的数字元组 (1, 1, 1)。"""
+    """把 v1.1.2 这类标签转成可比较的数字元组 (1, 1, 1)。"""
     parts = re.findall(r"\d+", text or "")
     return tuple(int(part) for part in parts[:3]) if parts else (0,)
 
