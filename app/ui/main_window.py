@@ -1334,6 +1334,13 @@ class MainWindow(QMainWindow):
         dialog.exec()
 
     def open_export_dialog(self) -> None:
+        # 在打开导出页之前就拦截，避免用户到了导出页才看到“没有片段”
+        if not self.sources:
+            show_info(self, tr("提示"), tr("请先打开视频文件"))
+            return
+        if not self.segments:
+            show_info(self, tr("提示"), tr("请至少添加一个片段后再导出"))
+            return
         self.export_panel._update_settings()
         self.export_dialog.show()
         self.export_dialog.raise_()

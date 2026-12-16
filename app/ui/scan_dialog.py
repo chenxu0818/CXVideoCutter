@@ -8,6 +8,7 @@ from PySide6.QtWidgets import (
 )
 
 from ..core.i18n import tr
+from ..core.ui_scale import ui_px
 
 
 class ScanProgressDialog(QDialog):
@@ -27,7 +28,8 @@ class ScanProgressDialog(QDialog):
         self.setWindowFlags(
             self.windowFlags() & ~Qt.WindowType.WindowContextHelpButtonHint
         )
-        self.setMinimumWidth(420)
+        # 固定宽度：长文件名只换行，不把弹窗撑宽
+        self.setFixedWidth(ui_px(460))
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(24, 20, 24, 16)

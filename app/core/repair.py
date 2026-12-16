@@ -20,19 +20,25 @@ MPEG-TS 的 PES 头 PTS/DTS 与 adaptation field 中的 PCR，逐包复制其余
 
 from __future__ import annotations
 
+import hashlib
+import json
 import os
 import subprocess
 import tempfile
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from typing import Callable, List, Optional, Tuple
 
-from .ffmpeg import FFPROBE, NO_WINDOW
+from .ffmpeg import FFPROBE, NO_WINDOW, _ffprobe_version
 from .i18n import tr
 
 TICK_RATE = 90000          # MPEG-TS 时间基：90kHz
 GAP_THRESHOLD = 45000      # 超过 0.5s 的跳变视为时间戳空洞
 NONMONO_THRESHOLD = 4500   # 倒退超过 50ms 视为非单调
 TS_PACKET_SIZE = 188
+
+# 体检结果缓存：与关键帧缓存同键（路径+大小+mtime），换 ffprobe 后失效
+_DETECT_CACHE_DIR = os.path.join(tempfile.gettempdir(), "cxvc-detect")
+_DETECT_CACHE_VERSION = 1
 
 
 @dataclass
@@ -72,6 +78,65 @@ class DetectResult:
     @property
     def has_fixable(self) -> bool:
         return bool(self.fixable_issues)
+
+
+# ---------------------------------------------------------------------------
+# 体检结果缓存（重复打开同一文件秒级命中）
+# ---------------------------------------------------------------------------
+
+def _detect_cache_path(path: str) -> str:
+    try:
+        stat = os.stat(path)
+        ident = f"{os.path.abspath(path)}|{stat.st_size}|{int(stat.st_mtime * 1000)}"
+    except OSError:
+        ident = os.path.abspath(path)
+    digest = hashlib.md5(ident.encode("utf-8")).hexdigest()
+    return os.path.join(_DETECT_CACHE_DIR, f"{digest}.json")
+
+
+def _result_to_dict(result: DetectResult) -> dict:
+    data = asdict(result)
+    # dataclass 中的 tuple 序列化后变成 list，QP 侧按 list 使用即可
+    return data
+
+
+def _result_from_dict(data: dict) -> DetectResult:
+    issues = [Issue(**i) for i in data.get("issues", [])]
+    kwargs = {k: v for k, v in data.items() if k != "issues"}
+    # gaps / audio_info 原为 tuple 列表，反序列化后是 list，转换回 tuple 保持类型
+    kwargs["gaps"] = [tuple(g) for g in kwargs.get("gaps", [])]
+    kwargs["audio_info"] = [tuple(a) for a in kwargs.get("audio_info", [])]
+    return DetectResult(issues=issues, **kwargs)
+
+
+def _load_detect_cache(path: str) -> Optional[DetectResult]:
+    cache_file = _detect_cache_path(path)
+    try:
+        with open(cache_file, "r", encoding="utf-8") as fh:
+            data = json.load(fh)
+        if data.get("version") != _DETECT_CACHE_VERSION:
+            return None
+        if data.get("ffprobe") != _ffprobe_version():
+            return None
+        result = _result_from_dict(data["result"])
+        result.path = path
+        return result
+    except (OSError, ValueError, TypeError, KeyError):
+        return None
+
+
+def _save_detect_cache(path: str, result: DetectResult) -> None:
+    try:
+        os.makedirs(_DETECT_CACHE_DIR, exist_ok=True)
+        cache_file = _detect_cache_path(path)
+        tmp = cache_file + f".{os.getpid()}.tmp"
+        with open(tmp, "w", encoding="utf-8") as fh:
+            json.dump({"version": _DETECT_CACHE_VERSION,
+                       "ffprobe": _ffprobe_version(),
+                       "result": _result_to_dict(result)}, fh)
+        os.replace(tmp, cache_file)
+    except (OSError, ValueError, TypeError):
+        pass
 
 
 # ---------------------------------------------------------------------------
@@ -182,12 +247,12 @@ def _fmt_duration(seconds: float) -> str:
     return f"{h:02d}:{m:02d}:{s:02d}" if h else f"{m:02d}:{s:02d}"
 
 
-def detect_issues(
+def _detect_issues_uncached(
     path: str,
     progress_cb: Optional[Callable[[int], None]] = None,
     should_stop: Optional[Callable[[], bool]] = None,
 ) -> DetectResult:
-    """体检文件，返回问题列表与修复所需数据。只读，不修改源文件。"""
+    """体检文件（不查缓存），返回问题列表与修复所需数据。只读，不修改源文件。"""
     declared, streams, format_name = _probe_streams(path)
     result = DetectResult(path=path, declared_duration=declared)
     is_ts = "mpegts" in format_name or \
@@ -345,6 +410,28 @@ def detect_issues(
     return result
 
 
+def detect_issues(
+    path: str,
+    progress_cb: Optional[Callable[[int], None]] = None,
+    should_stop: Optional[Callable[[], bool]] = None,
+) -> DetectResult:
+    """体检文件，带结果缓存。
+
+    同一文件（路径+大小+mtime+ffprobe 版本）二次体检直接返回缓存结果，
+    进度直接报 100。中途取消的结果不落盘。
+    """
+    cached = _load_detect_cache(path)
+    if cached is not None:
+        if progress_cb:
+            progress_cb(100)
+        return cached
+    result = _detect_issues_uncached(path, progress_cb, should_stop)
+    # 只有完整扫完（未被用户取消）才写缓存
+    if not (should_stop and should_stop()):
+        _save_detect_cache(path, result)
+    return result
+
+
 # ---------------------------------------------------------------------------
 # 修复
 # ---------------------------------------------------------------------------
@@ -386,7 +473,10 @@ def repair_video(
                 block = fin.read(TS_PACKET_SIZE * block_packets)
                 if not block:
                     break
-                out = bytearray()
+                # 延迟分配：无时间戳改写的块直接整块写回（零额外拷贝）；
+                # 只有真正要改包时才把整块拷进 bytearray 并原地覆盖，避免
+                # 逐包 out += pkt 的追加分配。
+                out: Optional[bytearray] = None
                 for block_pos in range(0, len(block), TS_PACKET_SIZE):
                     pkt = block[block_pos:block_pos + TS_PACKET_SIZE]
                     if len(pkt) < TS_PACKET_SIZE:
@@ -403,20 +493,21 @@ def repair_video(
                     shift = base_shift + cumulative
 
                     if shift:
-                        buf = bytearray(pkt)
                         _, pts_off, pts, dts_off, dts, pcr, _ = _parse_packet(pkt)
-                        if pts_off is not None and pts is not None:
-                            prefix = 3 if dts_off is not None else 2
-                            _write_ts_field(buf, pts_off, max(0, pts - shift), prefix)
-                        if dts_off is not None and dts is not None:
-                            _write_ts_field(buf, dts_off, max(0, dts - shift), 1)
-                        if pcr:
-                            af_start, pcr_value = pcr
-                            _write_pcr(buf, af_start, pcr_value - shift * 300)
-                        out += buf
-                    else:
-                        out += pkt
-                fout.write(out)
+                        has_pes = (pts_off is not None and pts is not None) or \
+                                  (dts_off is not None and dts is not None)
+                        if has_pes or pcr:
+                            if out is None:
+                                out = bytearray(block)
+                            if pts_off is not None and pts is not None:
+                                prefix = 3 if dts_off is not None else 2
+                                _write_ts_field(out, block_pos + pts_off, max(0, pts - shift), prefix)
+                            if dts_off is not None and dts is not None:
+                                _write_ts_field(out, block_pos + dts_off, max(0, dts - shift), 1)
+                            if pcr:
+                                af_start, pcr_value = pcr
+                                _write_pcr(out, block_pos + af_start, pcr_value - shift * 300)
+                fout.write(out if out is not None else block)
         os.replace(tmp_out, output)
     except Exception:
         try:

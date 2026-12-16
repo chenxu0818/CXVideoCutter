@@ -412,7 +412,29 @@ def probe_stream_start_time(path: str) -> float:
 
 
 _KEYFRAME_CACHE_DIR = os.path.join(tempfile.gettempdir(), "cxvc-keyframes")
-_KEYFRAME_CACHE_VERSION = 2
+_KEYFRAME_CACHE_VERSION = 3  # v3：缓存元数据加入 ffprobe 版本，换工具后自动失效
+
+_ffprobe_version_cache: Optional[str] = None
+
+
+def _ffprobe_version() -> str:
+    """ffprobe 版本串（进程内只取一次），用于让换工具后的旧缓存失效。"""
+    global _ffprobe_version_cache
+    if _ffprobe_version_cache is not None:
+        return _ffprobe_version_cache
+    version = "unknown"
+    try:
+        proc = subprocess.run([FFPROBE, "-version"], capture_output=True, text=True,
+                              encoding="utf-8", errors="replace",
+                              creationflags=NO_WINDOW, timeout=10)
+        first = (proc.stdout or "").splitlines()[0] if proc.stdout else ""
+        m = re.search(r"version\s+([\w.\-]+)", first)
+        if m:
+            version = m.group(1)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        pass
+    _ffprobe_version_cache = version
+    return version
 
 
 def _keyframe_cache_path(path: str) -> str:
@@ -435,6 +457,9 @@ def _load_keyframe_cache(path: str) -> Optional[List[float]]:
             data = json.load(fh)
         if data.get("version") != _KEYFRAME_CACHE_VERSION:
             return None
+        # 换了 ffprobe（探测结果可能变化）则丢弃旧缓存
+        if data.get("ffprobe") != _ffprobe_version():
+            return None
         frames = data.get("keyframes")
         if not isinstance(frames, list) or not frames:
             return None
@@ -451,6 +476,7 @@ def _save_keyframe_cache(path: str, times: List[float]) -> None:
         tmp = cache_file + f".{os.getpid()}.tmp"
         with open(tmp, "w", encoding="utf-8") as fh:
             json.dump({"version": _KEYFRAME_CACHE_VERSION,
+                       "ffprobe": _ffprobe_version(),
                        "size": os.path.getsize(path),
                        "keyframes": times}, fh)
         os.replace(tmp, cache_file)

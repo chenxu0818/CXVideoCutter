@@ -13,6 +13,7 @@ import time
 # 持久化的缓存目录：关键帧列表、帧预览条图片、片段缩略图
 CACHE_DIRS = (
     "cxvc-keyframes",
+    "cxvc-detect",
     "cxvc-filmstrip",
     "cx-video-cutter-thumbs",
 )

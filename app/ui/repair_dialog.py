@@ -10,6 +10,7 @@ from PySide6.QtWidgets import (
 
 from ..core.i18n import tr
 from ..core.repair import DetectResult, Issue
+from ..core.ui_scale import ui_px
 
 
 class RepairReportDialog(QDialog):
@@ -27,7 +28,8 @@ class RepairReportDialog(QDialog):
         self.setWindowFlags(
             self.windowFlags() & ~Qt.WindowType.WindowContextHelpButtonHint
         )
-        self.setMinimumWidth(520)
+        # 固定宽度：长文件名/长问题描述只换行，不把弹窗撑宽
+        self.setFixedWidth(ui_px(560))
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(24, 20, 24, 16)
@@ -110,7 +112,7 @@ class RepairProgressDialog(QDialog):
         self.setWindowFlags(
             self.windowFlags() & ~Qt.WindowType.WindowContextHelpButtonHint
         )
-        self.setMinimumWidth(420)
+        self.setFixedWidth(ui_px(460))
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(24, 20, 24, 16)
