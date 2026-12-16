@@ -25,7 +25,8 @@ class SettingsDialog(QDialog):
         super().__init__(parent)
         self.setWindowTitle(tr("设置"))
         self.setWindowIcon(app_icon())
-        self.setMinimumWidth(ui_px(520))
+        # 固定大小：不随内容或用户拖动拉伸
+        self.setFixedSize(ui_px(520), ui_px(267))
 
         root = QVBoxLayout(self)
         form = QFormLayout()

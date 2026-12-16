@@ -15,6 +15,7 @@ from PySide6.QtWidgets import (
 )
 
 from ..core.i18n import tr
+from ..core.ui_scale import ui_px
 from ..core.update_checker import (
     REPO_URL, UpdateChecker, UpdateDownloader, download_dir,
 )
@@ -28,7 +29,8 @@ class UpdateDialog(QDialog):
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setWindowTitle(tr("更新"))
-        self.setMinimumWidth(420)
+        # 固定大小：不随内容或用户拖动拉伸
+        self.setFixedSize(ui_px(420), ui_px(152))
 
         self._checker: UpdateChecker | None = None
         self._downloader: UpdateDownloader | None = None

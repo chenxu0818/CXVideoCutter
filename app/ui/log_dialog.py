@@ -25,7 +25,8 @@ class LogViewDialog(QDialog):
     def __init__(self, path: str, day: str, parent=None):
         super().__init__(parent)
         self.setWindowTitle(f"{tr('日志')} - {day}")
-        self.resize(ui_px(820), ui_px(560))
+        # 固定大小：不随内容或用户拖动拉伸
+        self.setFixedSize(ui_px(660), ui_px(560))
         layout = QVBoxLayout(self)
 
         self.text = QPlainTextEdit(self)
@@ -54,7 +55,8 @@ class LogDialog(QDialog):
     def __init__(self, parent=None, retention_days: int = 30):
         super().__init__(parent)
         self.setWindowTitle(tr("日志"))
-        self.resize(ui_px(720), ui_px(420))
+        # 固定大小：不随内容或用户拖动拉伸
+        self.setFixedSize(ui_px(400), ui_px(400))
         self._retention_days = retention_days
         self._paths: List[str] = []
         self._view_buttons: List[QPushButton] = []

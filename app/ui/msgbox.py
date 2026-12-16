@@ -60,5 +60,12 @@ def ask_yes_no(
 
 
 def show_about(parent: QWidget | None, title: str, text: str) -> None:
-    """关于对话框：同样使用本地化「确定」按钮并居中。"""
-    show_info(parent, title, text)
+    """关于对话框：本地化「确定」按钮并居中。
+
+    用 NoIcon 而非 Information：Windows 上带标准图标的 QMessageBox 弹出时会
+    触发系统声音方案里的提示音（Information → Asterisk），这里不需要提示音。
+    """
+    box = _make_box(parent, QMessageBox.Icon.NoIcon, title, text)
+    ok = box.addButton(tr("确定"), QMessageBox.ButtonRole.AcceptRole)
+    box.setDefaultButton(ok)
+    box.exec()

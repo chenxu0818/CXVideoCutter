@@ -16,7 +16,8 @@ class ExportDialog(QDialog):
         self._busy = False
         self.setWindowTitle(tr("导出设置"))
         self.setWindowIcon(app_icon())
-        self.setMinimumWidth(ui_px(500))
+        # 固定大小：不随内容或用户拖动拉伸
+        self.setFixedSize(ui_px(500), ui_px(275))
         root = QVBoxLayout(self)
         root.setContentsMargins(6, 6, 6, 6)
         root.addWidget(panel)
