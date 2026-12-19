@@ -38,7 +38,6 @@ from .filmstrip import FilmstripLoader, FilmstripWidget
 from .gesture_slider import GestureSlider
 from .helpers import FrameView, KeyframeLoader, PreviewFrameLoader, ThumbnailLoader, TimeEdit
 from .icons import icon
-from .log_dialog import LogDialog
 from .msgbox import ask_yes_no, show_about, show_info, show_warning
 from .repair_dialog import RepairProgressDialog, RepairReportDialog
 from .scan_dialog import ScanProgressDialog
@@ -287,11 +286,13 @@ class MainWindow(QMainWindow):
         self.act_settings = QAction(tr("设置"), self)
         self.act_settings.triggered.connect(self.open_settings)
         self.menu_settings.addAction(self.act_settings)
-
-        self.menu_log = self.menuBar().addMenu(tr("日志(&L)"))
-        self.act_logs = QAction(tr("查看日志"), self)
-        self.act_logs.triggered.connect(self.open_logs)
-        self.menu_log.addAction(self.act_logs)
+        self.menu_settings.addSeparator()
+        self.act_cache_cleanup = QAction(tr("缓存清理"), self)
+        self.act_cache_cleanup.triggered.connect(self.open_cache_cleanup)
+        self.menu_settings.addAction(self.act_cache_cleanup)
+        self.act_log_cleanup = QAction(tr("日志清理"), self)
+        self.act_log_cleanup.triggered.connect(self.open_log_cleanup)
+        self.menu_settings.addAction(self.act_log_cleanup)
 
         self.menu_help = self.menuBar().addMenu(tr("帮助(&H)"))
         self.act_update = QAction(tr("更新"), self)
@@ -1327,11 +1328,15 @@ class MainWindow(QMainWindow):
                                               QGuiApplication.primaryScreen().availableGeometry().height())),
             )
 
-    def open_logs(self) -> None:
-        days = self.app_settings.log_retention_days()
-        cleanup_old_logs(days)
-        dialog = LogDialog(self, days)
-        dialog.exec()
+    def open_cache_cleanup(self) -> None:
+        """设置 → 缓存清理：手动查看并清理 cxvc* / cx-video-cutter-* 残留缓存。"""
+        from .cleanup_dialog import CleanupDialog
+        CleanupDialog("cache", self).exec()
+
+    def open_log_cleanup(self) -> None:
+        """设置 → 日志清理：手动查看并清理 log 目录下的日志。"""
+        from .cleanup_dialog import CleanupDialog
+        CleanupDialog("log", self).exec()
 
     def open_export_dialog(self) -> None:
         # 在打开导出页之前就拦截，避免用户到了导出页才看到“没有片段”
@@ -1429,7 +1434,6 @@ class MainWindow(QMainWindow):
         self.menu_file.setTitle(tr("文件(&F)"))
         self.menu_edit.setTitle(tr("编辑(&E)"))
         self.menu_settings.setTitle(tr("设置(&S)"))
-        self.menu_log.setTitle(tr("日志(&L)"))
         self.menu_help.setTitle(tr("帮助(&H)"))
         self.act_open.setText(tr("打开视频"))
         self.act_audio.setText(tr("添加外部音轨"))
@@ -1438,7 +1442,8 @@ class MainWindow(QMainWindow):
         self.act_add_seg.setText(tr("添加当前片段"))
         self.act_clear.setText(tr("清空所有片段"))
         self.act_settings.setText(tr("设置"))
-        self.act_logs.setText(tr("查看日志"))
+        self.act_cache_cleanup.setText(tr("缓存清理"))
+        self.act_log_cleanup.setText(tr("日志清理"))
         self.act_update.setText(tr("更新"))
         self.act_about.setText(tr("关于"))
         self.btn_open.setText(tr("打开视频"))

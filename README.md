@@ -37,17 +37,18 @@ A cross-platform video editing tool built on FFmpeg and PySide6. It focuses on l
 - Logging: daily logs under `log/YYYY-MM-DD.log` record export commands, FFmpeg output and errors.
 - Safe cancellation: export can be cancelled; the FFmpeg process tree is terminated and temporary files are cleaned up.
 - Log management: the Log menu lists logs by date and shows their contents. Settings has a numeric log-retention field (1–365 days, default 30); expired logs are removed on startup and whenever settings are saved.
+- Cache & log cleanup: the Settings menu has "Cache cleanup" and "Log cleanup" entries that list leftover cache (keyframes, health-check results, filmstrips, thumbnails, etc.) and log files in a table with size and date. Plain-text files can be opened directly; every entry can be opened in its folder or removed individually. The dialogs have a fixed size.
 - Taskbar progress: on Windows, export progress is shown on the taskbar icon and reset automatically on failure / cancellation.
 
 ## Download and install
 
-Current version: **v1.1.4**. Download the build for your platform from [Releases](https://github.com/chenxu0818/CXVideoCutter/releases) (all filenames include the version number):
+Current version: **v1.1.5**. Download the build for your platform from [Releases](https://github.com/chenxu0818/CXVideoCutter/releases) (all filenames include the version number):
 
 | Platform              | File                                     | Notes                          |
 | ------------------- | -------------------------------------- | ---------------------------- |
-| Windows x64         | `CXVideoCutter-v1.1.4-win-x64.exe`     | For 64-bit Windows             |
-| Windows ARM64       | `CXVideoCutter-v1.1.4-win-arm64.exe`   | For ARM64 Windows devices      |
-| macOS Apple Silicon | `CXVideoCutter-v1.1.4-macos-arm64.zip` | Unzip to get `CXVideoCutter.app` |
+| Windows x64         | `CXVideoCutter-v1.1.5-win-x64.exe`     | For 64-bit Windows             |
+| Windows ARM64       | `CXVideoCutter-v1.1.5-win-arm64.exe`   | For ARM64 Windows devices      |
+| macOS Apple Silicon | `CXVideoCutter-v1.1.5-macos-arm64.zip` | Unzip to get `CXVideoCutter.app` |
 
 On macOS, if Gatekeeper blocks the first launch, right-click the `.app` and choose Open, or allow it in System Settings → Privacy & Security. The release bundle is ad-hoc signed; notarization is still required for distribution to others.
 

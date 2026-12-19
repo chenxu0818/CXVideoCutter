@@ -267,6 +267,30 @@ def build_stylesheet(code: str | None = None) -> str:
     QSlider::handle:horizontal {{ background: {p['accent']}; width: 12px; height: 12px; margin: -4px 0; border-radius: 6px; border: none; }}
     QTreeWidget, QListWidget {{ background: {p['panel']}; border: 1px solid {p['border']}; border-radius: 5px; }}
     QTreeWidget::item, QListWidget::item {{ padding: 3px; }}
+    /* 缓存/日志清理弹窗：原生 QTableWidget 表格——外框 + 表头横线 + 行线 +
+       列线全部由 Qt 绘制，连续对齐无阴影。直角边框。 */
+    QTableWidget#cleanupTable {{
+        background: {p['panel']}; border: 1px solid {p['border']}; border-radius: 0px;
+        padding: 0px; gridline-color: {p['border']};
+    }}
+    QTableWidget#cleanupTable::item {{
+        padding: 0px 6px; border: none; color: {p['text']};
+    }}
+    QTableWidget#cleanupTable QTableCornerButton::section {{
+        background: {p['panel_alt']}; border: none;
+        border-right: 1px solid {p['border']}; border-bottom: 1px solid {p['border']};
+    }}
+    QHeaderView#cleanupHeader::section {{
+        background: {p['panel_alt']}; color: {p['text_soft']};
+        border: none; border-right: 1px solid {p['border']};
+        border-bottom: 1px solid {p['border']}; padding: 4px 6px; font-weight: 600;
+    }}
+    QPushButton#cleanupIconBtn {{
+        background: transparent; border: 1px solid transparent; border-radius: 4px;
+        padding: 0px;
+    }}
+    QPushButton#cleanupIconBtn:hover {{ background: {p['panel_alt']}; border-color: {p['border']}; }}
+    QPushButton#cleanupIconBtn[danger="true"]:hover {{ background: {p['panel_alt']}; border-color: #e5484d; }}
     QHeaderView::section {{ background: {p['panel_alt']}; color: {p['text_soft']}; border: none; padding: 4px; }}
     QProgressBar {{ background: {p['input']}; border: 1px solid {p['border']}; border-radius: 5px; height: 16px; text-align: center; color: {p['text']}; }}
     QProgressBar::chunk {{ background: {p['progress']}; border-radius: 4px; }}

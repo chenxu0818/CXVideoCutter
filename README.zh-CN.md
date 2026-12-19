@@ -37,17 +37,18 @@
 - 日志：按天写入 `log/YYYY-MM-DD.log`，记录导出命令、FFmpeg 输出和错误，便于排查问题。
 - 安全取消：导出过程中可取消，会终止 FFmpeg 进程树并清理临时文件。
 - 日志管理：日志菜单按日期列出日志并查看内容；设置中可手工输入日志有效期（1–365 天，默认 30 天），软件启动与保存设置后都会清理过期日志。
+- 缓存与日志清理：设置菜单「缓存清理」「日志清理」以表格列出残留缓存（关键帧、体检结果、帧预览、缩略图等）与日志文件，显示大小和修改日期；纯文本文件可直接打开，所有条目可打开所在目录或单个清理，弹窗尺寸固定。
 - 任务栏进度：Windows 下导出时在任务栏图标显示进度，失败/取消时自动恢复。
 
 ## 下载与安装
 
-当前版本：**v1.1.4**。从 [Releases](https://github.com/chenxu0818/CXVideoCutter/releases) 下载对应平台产物（文件名均带版本号）：
+当前版本：**v1.1.5**。从 [Releases](https://github.com/chenxu0818/CXVideoCutter/releases) 下载对应平台产物（文件名均带版本号）：
 
 | 平台                  | 文件                                     | 说明                       |
 | ------------------- | -------------------------------------- | ------------------------ |
-| Windows x64         | `CXVideoCutter-v1.1.4-win-x64.exe`     | 适用于 64 位 Windows         |
-| Windows ARM64       | `CXVideoCutter-v1.1.4-win-arm64.exe`   | 适用于 ARM64 Windows 设备     |
-| macOS Apple Silicon | `CXVideoCutter-v1.1.4-macos-arm64.zip` | 解压得到 `CXVideoCutter.app` |
+| Windows x64         | `CXVideoCutter-v1.1.5-win-x64.exe`     | 适用于 64 位 Windows         |
+| Windows ARM64       | `CXVideoCutter-v1.1.5-win-arm64.exe`   | 适用于 ARM64 Windows 设备     |
+| macOS Apple Silicon | `CXVideoCutter-v1.1.5-macos-arm64.zip` | 解压得到 `CXVideoCutter.app` |
 
 macOS 首次打开时，如被 Gatekeeper 拦截，可右键 `.app` 选择“打开”，或在“系统设置 → 隐私与安全性”中允许。发布包已做 ad-hoc 签名，面向他人分发时仍需按 Apple 要求公证。
 

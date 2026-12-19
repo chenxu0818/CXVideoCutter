@@ -92,6 +92,27 @@ def _draw(painter: QPainter, name: str, size: int, color: QColor) -> None:
         else:
             painter.drawLine(c - s * 0.17, c + s * 0.37, c, c + s * 0.20)
             painter.drawLine(c, c + s * 0.20, c + s * 0.17, c + s * 0.37)
+    elif name == "file":
+        # 纸张轮廓 + 右上角折角 + 三条文本线（线性风格，供清理弹窗「打开文件」用）
+        painter.drawPolyline([
+            QPointF(s * 0.24, s * 0.10), QPointF(s * 0.66, s * 0.10),
+            QPointF(s * 0.82, s * 0.26), QPointF(s * 0.82, s * 0.90),
+            QPointF(s * 0.24, s * 0.90), QPointF(s * 0.24, s * 0.10),
+        ])
+        painter.drawPolyline([
+            QPointF(s * 0.66, s * 0.10), QPointF(s * 0.66, s * 0.26),
+            QPointF(s * 0.82, s * 0.26),
+        ])
+        for fy in (0.44, 0.60, 0.76):
+            painter.drawLine(QPointF(s * 0.38, s * fy), QPointF(s * 0.70, s * fy))
+    elif name == "folder":
+        # 文件夹轮廓 + 顶部标签凸起（供清理弹窗「打开目录」用）
+        painter.drawPolyline([
+            QPointF(s * 0.10, s * 0.28), QPointF(s * 0.42, s * 0.28),
+            QPointF(s * 0.50, s * 0.38), QPointF(s * 0.90, s * 0.38),
+            QPointF(s * 0.90, s * 0.82), QPointF(s * 0.10, s * 0.82),
+            QPointF(s * 0.10, s * 0.28),
+        ])
     elif name == "trash":
         # 垃圾桶：提手 + 盖子 + 桶身 + 三条竖纹
         lid_y = c - s * 0.22

@@ -68,7 +68,7 @@ exe = EXE(
     a.binaries,
     a.datas,
     [],
-    name="CXVideoCutter-v1.1.4-win-x64",
+    name="CXVideoCutter-v1.1.5-win-x64",
     debug=False,
     bootloader_ignore_signals=False,
     strip=False,
