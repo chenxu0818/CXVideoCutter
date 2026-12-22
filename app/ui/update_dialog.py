@@ -1,12 +1,14 @@
 """更新弹窗：显示当前版本与 GitHub 地址，并在弹窗内检查 / 下载新版。
 
 参考 CXPurePlayer 的同名弹窗：仓库地址 + 检查更新按钮 + 状态提示。
-检查与下载全部在 QThread 中完成，状态直接显示在本弹窗内。
+检查与下载全部在 QThread 中完成，状态直接显示在本弹窗内；支持按平台选择
+安装包、SHA256 校验，以及「跳过此版本」。
 """
 
 from __future__ import annotations
 
 import os
+import sys
 
 from PySide6.QtCore import QProcess
 from PySide6.QtWidgets import (
@@ -15,12 +17,13 @@ from PySide6.QtWidgets import (
 )
 
 from ..core.i18n import tr
+from ..core.settings import AppSettings
 from ..core.ui_scale import ui_px
 from ..core.update_checker import (
-    REPO_URL, UpdateChecker, UpdateDownloader, download_dir,
+    REPO_URL, UpdateChecker, UpdateDownloader, download_dir, extract_macos_zip,
 )
 from ..version import APP_VERSION_TAG
-from .msgbox import ask_yes_no, show_warning
+from .msgbox import ask_download_or_skip, ask_yes_no, show_warning
 
 
 class UpdateDialog(QDialog):
@@ -30,8 +33,9 @@ class UpdateDialog(QDialog):
         super().__init__(parent)
         self.setWindowTitle(tr("更新"))
         # 固定大小：不随内容或用户拖动拉伸
-        self.setFixedSize(ui_px(420), ui_px(152))
+        self.setFixedSize(ui_px(420), ui_px(176))
 
+        self.app_settings = AppSettings()
         self._checker: UpdateChecker | None = None
         self._downloader: UpdateDownloader | None = None
 
@@ -52,7 +56,7 @@ class UpdateDialog(QDialog):
 
         self.status = QLabel("")
         self.status.setWordWrap(True)
-        self.status.setMinimumHeight(34)
+        self.status.setMinimumHeight(46)
         layout.addWidget(self.status)
 
         check = QPushButton(tr("检查更新"))
@@ -86,21 +90,24 @@ class UpdateDialog(QDialog):
             show_warning(self, tr("更新"), message)
 
     # ---------- 下载 ----------
-    def _on_found(self, version: str, url: str, asset_name: str) -> None:
-        if not ask_yes_no(
-            self,
-            tr("发现新版本下载询问").format(version=version),
-            tr("发现新版本"),
-            default_yes=True,
-        ):
+    def _on_found(self, version: str, url: str, asset_name: str, digest: str) -> None:
+        if version == self.app_settings.skipped_update():
+            self.status.setText(tr("已跳过此版本") + f"：{version}")
+            return
+        choice = ask_download_or_skip(self, version)
+        if choice == "skip":
+            self.app_settings.set_skipped_update(version)
+            self.status.setText(tr("已跳过此版本") + f"：{version}")
+            return
+        if choice != "download":
             return
         if not url or not asset_name:
-            show_warning(self, tr("更新"), tr("未找到安装包"))
+            show_warning(self, tr("更新"), tr("不支持的更新平台"))
             return
 
         target = os.path.join(download_dir(), asset_name)
         self.status.setText(tr("正在下载更新"))
-        downloader = UpdateDownloader(url, target, self)
+        downloader = UpdateDownloader(url, target, digest, self)
         downloader.progress.connect(
             lambda percent: self.status.setText(
                 tr("正在下载更新百分比").format(percent=percent)
@@ -116,11 +123,24 @@ class UpdateDialog(QDialog):
         show_warning(self, tr("更新"), message)
 
     def _on_downloaded(self, path: str) -> None:
-        self.status.setText(tr("更新已下载").format(path=path))
-        if not ask_yes_no(self, tr("打开新版本询问"), tr("打开新版本"), default_yes=True):
-            return
+        if path.lower().endswith(".zip"):
+            try:
+                app_path = extract_macos_zip(path)
+            except Exception as exc:
+                message = tr("更新包解压失败").format(error=str(exc))
+                self.status.setText(message)
+                show_warning(self, tr("更新"), message)
+                return
+            self.status.setText(tr("更新已下载").format(path=app_path))
+            if not ask_yes_no(self, tr("macOS 更新包已解压"), tr("打开新版本"), default_yes=True):
+                return
+            QProcess.startDetached("open", ["-a", app_path])
+        else:
+            self.status.setText(tr("更新已下载").format(path=path))
+            if not ask_yes_no(self, tr("打开新版本询问"), tr("打开新版本"), default_yes=True):
+                return
+            QProcess.startDetached(path, [], os.path.dirname(path))
         # 退出当前进程后再启动新版，避免文件占用 / 旧进程残留。
-        QProcess.startDetached(path, [], os.path.dirname(path))
         from PySide6.QtWidgets import QApplication
         QApplication.instance().quit()
 

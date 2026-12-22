@@ -59,6 +59,28 @@ def ask_yes_no(
     return clicked
 
 
+def ask_download_or_skip(
+    parent: QWidget | None, version: str
+) -> str:
+    """发现新版本时的三选一询问：返回 download / skip / later。"""
+    box = _make_box(
+        parent, QMessageBox.Icon.Question, tr("发现新版本"),
+        tr("发现新版本下载询问").format(version=version),
+    )
+    btn_download = box.addButton(tr("立即下载"), QMessageBox.ButtonRole.YesRole)
+    btn_skip = box.addButton(tr("跳过此版本"), QMessageBox.ButtonRole.NoRole)
+    box.addButton(tr("暂不下载"), QMessageBox.ButtonRole.RejectRole)
+    box.setDefaultButton(btn_download)
+    box.setWindowModality(Qt.WindowModality.WindowModal)
+    box.exec()
+    clicked = box.clickedButton()
+    result = "download" if clicked is btn_download else ("skip" if clicked is btn_skip else "later")
+    box.hide()
+    box.deleteLater()
+    QApplication.processEvents()
+    return result
+
+
 def show_about(parent: QWidget | None, title: str, text: str) -> None:
     """关于对话框：本地化「确定」按钮并居中。
 

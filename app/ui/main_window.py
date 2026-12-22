@@ -19,13 +19,13 @@ from PySide6.QtWidgets import (
     QStackedWidget, QToolBar, QVBoxLayout, QWidget,
 )
 
-from ..core.exporter import ExportWorker
+from ..core.exporter import ExportWorker, predicted_output_paths
 from ..core.ffmpeg import format_time, probe_media, probe_version
 from ..core.i18n import set_language, tr
 from ..core.logger import cleanup_old_logs, log_error, log_info
 from ..core.models import Chapter, MediaSource, Segment
 from ..core.paths import native_path
-from ..core.repair import detect_issues, repair_video, suggested_output
+from ..core.repair import cached_detect_result, suggested_output
 from ..core.settings import AppSettings, default_output_dir
 from ..core.taskbar_progress import TaskbarProgress
 from ..core.theme import apply_theme, palette
@@ -45,9 +45,15 @@ from .segment_panel import SegmentPanel
 from .settings_dialog import SettingsDialog
 from .timeline import Timeline
 from .track_panel import TrackPanel
+from ._mw_health import HealthMixin
+from ._mw_playback import PlaybackMixin
+from ._mw_editor import EditorMixin
+from ._mw_export import ExportMixin
+from ._mw_settings import SettingsMixin
 
 
-class MainWindow(QMainWindow):
+
+class MainWindow(HealthMixin, PlaybackMixin, EditorMixin, ExportMixin, SettingsMixin, QMainWindow):
     def __init__(self):
         super().__init__()
         self.app_settings = AppSettings()
@@ -129,6 +135,7 @@ class MainWindow(QMainWindow):
     # ------------------------------------------------------------------
     # 窗口尺寸自适应
     # ------------------------------------------------------------------
+
     def _fit_window_to_screen(self) -> None:
         """按可用屏幕空间设置初始窗口大小，并居中显示。"""
         screen = QGuiApplication.primaryScreen()
@@ -145,6 +152,7 @@ class MainWindow(QMainWindow):
             available.x() + (available.width() - width) // 2,
             available.y() + (available.height() - height) // 2,
         )
+
 
     def _restore_window_geometry(self) -> None:
         """恢复上次的窗口几何；首次启动或几何失效时按屏幕自适应。"""
@@ -165,94 +173,7 @@ class MainWindow(QMainWindow):
     # ------------------------------------------------------------------
     # 静帧预览
     # ------------------------------------------------------------------
-    def _show_frame_view(self) -> None:
-        """切到静帧预览页（暂停、逐帧、打开视频后）。"""
-        if self.preview_stack.currentIndex() != 0:
-            self.preview_stack.setCurrentIndex(0)
 
-    def _show_video_view(self) -> None:
-        """切到实时播放页。"""
-        if self.preview_stack.currentIndex() != 1:
-            self.preview_stack.setCurrentIndex(1)
-
-    def _request_preview_frame(self, t: float | None = None) -> None:
-        """请求抽取当前时间点的静帧；t 为 None 时使用 current_time。"""
-        if not self.sources:
-            return
-        if t is None:
-            t = self.current_time
-        t = max(0.0, float(t))
-        self._preview_time = t
-        self._show_frame_view()
-        self._preview_loader.request(self.sources[0].path, t, self._preview_path)
-
-    def _on_preview_frame(self, rid: int, path: str) -> None:
-        if rid < self._preview_applied_id:
-            return  # 丢弃过期结果，避免主画面被旧帧覆盖
-        self._preview_applied_id = rid
-        if self.frame_view.setPixmapPath(path):
-            self._show_frame_view()
-
-    def _on_video_frame(self, frame) -> None:
-        """首个有效视频帧到达后再切换，避免播放初期黑屏。"""
-        if frame is None or not getattr(frame, "isValid", lambda: True)():
-            return
-        if not self._video_page_ready:
-            self._video_page_ready = True
-            self._show_video_view()
-
-    def _fallback_video_view(self) -> None:
-        if self.player.playbackState() == QMediaPlayer.PlaybackState.PlayingState:
-            self._show_video_view()
-
-    # ------------------------------------------------------------------
-    # 帧预览条
-    # ------------------------------------------------------------------
-    def _request_filmstrip(self, t: float | None = None) -> None:
-        """合并短时间内的多次请求；只在暂停/定位时调用，避免播放中频繁抽帧。"""
-        if not self.sources:
-            return
-        self._pending_filmstrip_t = float(t if t is not None else self.current_time)
-        self._filmstrip_timer.start(25)
-
-    def _flush_filmstrip_request(self) -> None:
-        if not self.sources:
-            return
-        kfs = list(self.keyframes) if self._keyframes_ready else None
-        self._filmstrip_loader.request(
-            self.sources[0].path, self._pending_filmstrip_t, self._frame_interval(),
-            self.sources[0].duration, self.filmstrip.count, kfs,
-        )
-        # 记录本次刷新对应的中心关键帧，播放时据此判断是否需要跟随刷新
-        if kfs:
-            self._filmstrip_play_center = self._nearest_keyframe_time(
-                kfs, self._pending_filmstrip_t
-            )
-        self._last_filmstrip_refresh = time.monotonic()
-
-    @staticmethod
-    def _nearest_keyframe_time(keyframes: List[float], t: float) -> float:
-        idx = bisect.bisect_left(keyframes, t)
-        candidates = [keyframes[i] for i in (idx - 1, idx) if 0 <= i < len(keyframes)]
-        return min(candidates, key=lambda v: abs(v - t)) if candidates else -1.0
-
-    def _on_filmstrip_clicked(self, t: float) -> None:
-        """点击帧预览：暂停并跳转到该帧，同时把它作为中心帧重新生成预览条。"""
-        if self.player.playbackState() == QMediaPlayer.PlaybackState.PlayingState:
-            self.player.pause()
-        # seek() 会先用帧条缩略图即时占位，随后自动请求全分辨率帧覆盖；
-        # 这里不能再把 240px 缩略图贴到主画面，否则画面会一直模糊。
-        self.seek(t, force_filmstrip=True)
-
-    def _on_filmstrip_frames(self, rid: int, frames: list) -> None:
-        if rid < self._filmstrip_applied_id or len(frames) != self.filmstrip.count:
-            return
-        self._filmstrip_applied_id = rid
-        self.filmstrip.set_frames(frames)
-
-    # ------------------------------------------------------------------
-    # 界面搭建
-    # ------------------------------------------------------------------
     def _build_ui(self) -> None:
         # 菜单
         self.menu_file = self.menuBar().addMenu(tr("文件(&F)"))
@@ -526,6 +447,7 @@ class MainWindow(QMainWindow):
             self.addAction(act)
 
     @staticmethod
+
     def _vseparator() -> QWidget:
         """竖向分隔符：自带左右等宽留白，保证前后间隔一致。"""
         wrapper = QWidget()
@@ -538,6 +460,7 @@ class MainWindow(QMainWindow):
         line.setFixedSize(ui_px(3), ui_px(22))
         layout.addWidget(line)
         return wrapper
+
 
     def _make_step_widget(self, label_text: str, mode: str):
         widget = QWidget()
@@ -562,9 +485,11 @@ class MainWindow(QMainWindow):
     # ------------------------------------------------------------------
     # 布局：右侧固定宽度 / 帧预览条折叠
     # ------------------------------------------------------------------
+
     def _apply_pane_widths(self) -> None:
         """右侧面板固定 280px（按界面缩放换算），左侧占满剩余宽度。"""
         self.right_pane.setFixedWidth(ui_px(280))
+
 
     def _refresh_filmstrip_button(self) -> None:
         color = palette().get("text_soft", "#aab6cb")
@@ -576,6 +501,7 @@ class MainWindow(QMainWindow):
             tr("展开帧预览") if self._filmstrip_collapsed else tr("收起帧预览")
         )
 
+
     def _toggle_filmstrip(self) -> None:
         """收起/展开帧预览条；收起后只留按钮窄条，视频区域自动填充。"""
         self._filmstrip_collapsed = not self._filmstrip_collapsed
@@ -583,6 +509,7 @@ class MainWindow(QMainWindow):
         self._refresh_filmstrip_button()
         if not self._filmstrip_collapsed and self.sources:
             self._request_filmstrip()
+
 
     def _refresh_timeline_buttons(self) -> None:
         """时间轴缩放 / 折叠按钮统一使用图标，tooltip 随语言切换。"""
@@ -602,6 +529,7 @@ class MainWindow(QMainWindow):
             tr("展开时间轴") if self._timeline_collapsed else tr("收起时间轴")
         )
 
+
     def _toggle_timeline(self) -> None:
         """折叠时间轴，视频预览区自动占满腾出的高度。"""
         self._timeline_collapsed = not self._timeline_collapsed
@@ -611,6 +539,7 @@ class MainWindow(QMainWindow):
     # ------------------------------------------------------------------
     # 图标按钮（播放/暂停/停止/静音）
     # ------------------------------------------------------------------
+
     def _refresh_playback_icons(self) -> None:
         """按当前主题与主窗口缩放重绘控制图标，并同步按钮提示文字。"""
         color = palette().get("text_soft", "#aab6cb")
@@ -626,6 +555,7 @@ class MainWindow(QMainWindow):
         self.btn_mute.setIcon(icon("mute" if muted else "volume", color))
         self.btn_mute.setIconSize(size)
         self.btn_mute.setToolTip(tr("取消静音") if muted else tr("静音"))
+
 
     def _wire(self) -> None:
         self._refresh_playback_icons()
@@ -655,6 +585,7 @@ class MainWindow(QMainWindow):
     # ------------------------------------------------------------------
     # 触控板手势（预览区左右滑动快进、捏合缩放时间轴）
     # ------------------------------------------------------------------
+
     def eventFilter(self, obj, event):  # noqa: N802
         if (obj is self.preview and event.type() == QEvent.Type.NativeGesture
                 and self.sources):
@@ -683,17 +614,20 @@ class MainWindow(QMainWindow):
     # ------------------------------------------------------------------
     # 拖放打开文件
     # ------------------------------------------------------------------
+
     def dragEnterEvent(self, event: QDragEnterEvent) -> None:  # noqa: N802
         if event.mimeData().hasUrls():
             event.acceptProposedAction()
         else:
             super().dragEnterEvent(event)
 
+
     def dragMoveEvent(self, event) -> None:  # noqa: N802
         if event.mimeData().hasUrls():
             event.acceptProposedAction()
         else:
             super().dragMoveEvent(event)
+
 
     def dropEvent(self, event: QDropEvent) -> None:  # noqa: N802
         urls = event.mimeData().urls()
@@ -728,208 +662,6 @@ class MainWindow(QMainWindow):
     # ------------------------------------------------------------------
     # 媒体打开与播放
     # ------------------------------------------------------------------
-    VIDEO_EXTENSIONS = (".mp4", ".mkv", ".mov", ".avi", ".ts", ".flv", ".webm", ".m4v")
-    AUDIO_EXTENSIONS = (".mp3", ".aac", ".m4a", ".flac", ".wav", ".ogg", ".opus", ".wma")
-    SUBTITLE_EXTENSIONS = (".srt", ".ass", ".ssa", ".vtt")
-
-    def _run_repair_worker(self, worker, dlg, done_signal) -> tuple[bool, object]:
-        """模态运行检测/修复 worker，返回 (是否完成, 结果)。点停止或失败返回 False。"""
-        holder: dict = {"done": False, "value": None, "error": None}
-
-        def on_progress(value: int) -> None:
-            dlg.set_progress(value)
-
-        def on_done(value) -> None:
-            holder["done"] = True
-            holder["value"] = value
-            dlg.accept()
-
-        def on_failed(message: str) -> None:
-            holder["error"] = message
-            dlg.accept()
-
-        worker.progress.connect(on_progress)
-        done_signal.connect(on_done)
-        worker.failed.connect(on_failed)
-        dlg.stopped.connect(worker.stop)
-        dlg.rejected.connect(worker.stop)
-        worker.start()
-        dlg.exec()
-        worker.wait(1500)
-        return holder["done"], holder["error"] or holder["value"]
-
-    def _check_and_repair_on_open(self, path: str) -> tuple[str, bool]:
-        """打开前体检；用户确认修复则生成新文件并返回其路径。返回 (路径, 是否修复过)。"""
-        from .repair_worker import RepairWorker
-        dlg = RepairProgressDialog(os.path.basename(path), "detect", self)
-        worker = RepairWorker("detect", path, parent=self)
-        done, result = self._run_repair_worker(worker, dlg, worker.detected)
-        if not done or result is None:
-            return path, False
-        if not result.issues:
-            return path, False
-        report = RepairReportDialog(result, self)
-        if report.exec() != QDialog.DialogCode.Accepted:
-            return path, False
-        if not report.checked_issues:
-            return path, False
-
-        out = suggested_output(path)
-        if os.path.abspath(out) == os.path.abspath(path):
-            out = os.path.splitext(path)[0] + "_repaired" + os.path.splitext(path)[1]
-        dlg2 = RepairProgressDialog(os.path.basename(out), "repair", self)
-        worker2 = RepairWorker("repair", path, result=result, output=out, parent=self)
-        done2, value2 = self._run_repair_worker(worker2, dlg2, worker2.repaired)
-        if not done2 or not isinstance(value2, str) or not os.path.isfile(value2):
-            if worker2._cancelled():
-                return path, False
-            show_warning(self, tr("修复失败"), str(value2 or tr("修复过程中出现错误")))
-            return path, False
-        log_info(f"录制文件已修复: {path} -> {value2}")
-        show_info(self, tr("修复完成"),
-                  tr("已生成修复后的文件：\n{path}\n\n软件将打开修复后的版本。")
-                  .format(path=value2))
-        return value2, True
-
-    def repair_video_dialog(self) -> None:
-        """文件菜单：主动选择一个文件体检并修复。"""
-        path, _ = QFileDialog.getOpenFileName(
-            self, tr("选择要修复的视频"), "",
-            f"{tr('视频文件 (*.mp4 *.mkv *.mov *.avi *.ts *.flv *.webm *.m4v)')};;"
-            f"{tr('所有文件 (*.*)')}",
-        )
-        if not path:
-            return
-        path = native_path(path)
-        from .repair_worker import RepairWorker
-        dlg = RepairProgressDialog(os.path.basename(path), "detect", self)
-        worker = RepairWorker("detect", path, parent=self)
-        done, result = self._run_repair_worker(worker, dlg, worker.detected)
-        if not done or result is None:
-            return
-        report = RepairReportDialog(result, self)
-        if report.exec() != QDialog.DialogCode.Accepted:
-            return
-        if not report.checked_issues:
-            show_info(self, tr("无需修复"), tr("没有选择任何可修复的问题，文件保持不变。"))
-            return
-        out = suggested_output(path)
-        dlg2 = RepairProgressDialog(os.path.basename(out), "repair", self)
-        worker2 = RepairWorker("repair", path, result=result, output=out, parent=self)
-        done2, value2 = self._run_repair_worker(worker2, dlg2, worker2.repaired)
-        if not done2 or not isinstance(value2, str) or not os.path.isfile(value2):
-            if not worker2._cancelled():
-                show_warning(self, tr("修复失败"), str(value2 or tr("修复过程中出现错误")))
-            return
-        log_info(f"主动修复录制文件: {path} -> {value2}")
-        show_info(self, tr("修复完成"),
-                  tr("已生成修复后的文件：\n{path}").format(path=value2))
-        if ask_yes_no(self, tr("是否打开修复后的视频？"), tr("修复完成")):
-            self.open_video(value2)
-
-    def open_video(self, path: str | None = None) -> None:
-        if not path:
-            path, _ = QFileDialog.getOpenFileName(
-                self, tr("打开视频"), "",
-                f"{tr('视频文件 (*.mp4 *.mkv *.mov *.avi *.ts *.flv *.webm *.m4v)')};;"
-                f"{tr('所有文件 (*.*)')}",
-            )
-        if not path:
-            return
-        path = native_path(path)
-        log_info(f"打开视频: {path}")
-        try:
-            source = probe_media(path, 0)
-            if not source.video_streams():
-                raise RuntimeError(tr("文件中未找到可用轨道"))
-        except Exception as exc:
-            log_error(f"打开视频失败: {path} - {exc}")
-            show_warning(self, tr("提示"), str(exc))
-            return
-
-        # 打开前先询问是否需要体检：选「是」才检测，选「否」直接打开原文件
-        do_check = ask_yes_no(
-            self,
-            tr("是否检测文件提示").format(name=os.path.basename(path)),
-            tr("录制文件体检"),
-            default_yes=True,
-        )
-        log_info(f"体检询问结果: {path} -> {'检测' if do_check else '跳过'}")
-        if do_check:
-            try:
-                new_path, repaired = self._check_and_repair_on_open(path)
-            except Exception as exc:
-                log_error(f"录制文件体检失败: {path} - {exc}")
-                new_path, repaired = path, False
-            if repaired:
-                path = new_path
-                source = probe_media(path, 0)
-
-        # 先停掉上一次的扫描线程
-        if self._key_loader and self._key_loader.isRunning():
-            self._key_loader.stop()
-            self._key_loader.wait(2000)
-
-        # 模态扫描关键帧：扫描期间不允许操作软件；点「停止」则取消打开。
-        dlg = ScanProgressDialog(os.path.basename(path), self)
-        loader = KeyframeLoader(path, source.duration, self)
-        result: dict = {"frames": None}
-
-        def on_progress(value: int) -> None:
-            dlg.set_progress(value)
-
-        def on_finished(frames: List[float]) -> None:
-            result["frames"] = frames
-            dlg.accept()
-
-        def on_stopped() -> None:
-            loader.stop()
-
-        dlg.stopped.connect(on_stopped)
-        dlg.rejected.connect(on_stopped)   # 点标题栏 X 关闭也算取消
-        loader.progress.connect(on_progress)
-        loader.finished_load.connect(on_finished)
-        loader.start()
-        dlg.exec()   # 模态，阻塞直到扫描完成或用户点「停止」
-        if result["frames"] is None:
-            # 用户点了「停止」：取消扫描并放弃打开（界面保持打开前的状态）
-            if loader.isRunning():
-                loader.wait(2000)
-            log_info(f"取消打开视频: {path}")
-            return
-
-        self.player.stop()
-        self._video_page_ready = False
-        self.sources = [source]
-        self.segments = []
-        self.chapters = []
-        self.keyframes = []
-        self._keyframes_ready = False
-        self.current_time = 0.0
-        self._next_segment_id = 0
-        duration = source.duration
-        self.in_point = 0.0
-        self.out_point = min(duration, 10.0) if duration > 0 else 0.0
-
-        self.file_label.setText(os.path.basename(path))
-        self.export_panel.setSourcePath(path)
-        self.player.setSource(QUrl.fromLocalFile(path))
-        self.timeline.setMedia(duration, [])
-        self.timeline.setInOut(self.in_point, self.out_point)
-        self.position_slider.setRange(0, int(duration * 1000))
-        # 手势每像素约移动 0.5% 时长，保证长视频也能明显快进
-        self.position_slider.gesture_unit = max(100, int(duration * 1000 / 200))
-        self.edit_in.setSeconds(0)
-        self.edit_out.setSeconds(self.out_point)
-        self.frame_view.clear()
-        self.filmstrip.clear()
-        self.seek(0)   # 先按逐帧模式刷新静帧与帧预览条
-        self._update_segment_ui()
-        self._update_track_ui()
-
-        # 扫描已完成，直接应用结果（不再异步启动 loader）
-        self._key_loader = loader
-        self._on_keyframes(result["frames"])
 
     def _on_keyframes(self, frames: List[float]) -> None:
         self.keyframes = frames
@@ -948,486 +680,7 @@ class MainWindow(QMainWindow):
         self._filmstrip_play_center = -1.0
         self._request_filmstrip()
 
-    def toggle_play(self) -> None:
-        if self.player.playbackState() == QMediaPlayer.PlaybackState.PlayingState:
-            self.player.pause()
-        else:
-            self.player.play()
 
-    def stop(self) -> None:
-        self.player.stop()
-        self.seek(0)
-
-    def seek(self, t: float, force_filmstrip: bool = False) -> None:
-        if not self.sources:
-            return
-        self.current_time = max(0.0, min(float(t), self.sources[0].duration))
-        if self.player.source() != QUrl():
-            self.player.setPosition(int(self.current_time * 1000))
-        self._updating_slider = True
-        self.position_slider.setValue(int(self.current_time * 1000))
-        self._updating_slider = False
-        self.timeline.setPlayhead(self.current_time)
-        self._update_time_label()
-        # 暂停/停止时刷新静帧；播放时由 QVideoWidget 显示实时画面
-        if self.player.playbackState() != QMediaPlayer.PlaybackState.PlayingState or force_filmstrip:
-            # 关键帧预览条里若已有该时间附近的缓存图片，立即用它更新主画面，
-            # 避免等 ffmpeg 重新抽帧造成定位/快进快退时画面停顿。
-            cached = self.filmstrip.pixmap_for_time(self.current_time)
-            if cached.isNull():
-                # 查帧预览条的内存/磁盘缓存（回到已看过的时间点立即出图）
-                cp = self._filmstrip_loader.cached_path(
-                    self.sources[0].path, self.current_time)
-                if cp:
-                    cached = QPixmap(cp)
-            if cached.isNull() and self._keyframes_ready and self.keyframes:
-                near = self._nearest_keyframe_time(self.keyframes, self.current_time)
-                cached = self.filmstrip.pixmap_for_time(near)
-            if not cached.isNull():
-                # 帧条缓存只是 240px 缩略图，只能作为即时占位；
-                # 必须继续抽全分辨率帧覆盖，否则主画面会一直模糊。
-                self.frame_view.setPixmap(cached)
-                self._show_frame_view()
-            self._request_preview_frame()
-            self._request_filmstrip()
-
-    def _on_player_position(self, pos: int) -> None:
-        self.current_time = pos / 1000.0
-        if not self._updating_slider:
-            self._updating_slider = True
-            self.position_slider.setValue(pos)
-            self._updating_slider = False
-        self.timeline.setPlayhead(self.current_time)
-        self._update_time_label()
-        self._maybe_follow_filmstrip()
-
-    def _maybe_follow_filmstrip(self) -> None:
-        """播放时让帧预览跟随播放头滚动。
-
-        关键帧就绪后以最近的真实关键帧为单位跳格：只有播放头跨过新关键帧、
-        且距上次刷新超过节流间隔时才抽帧，因此不会每帧都启动 ffmpeg。
-        关键帧扫描期间（大文件可能十几秒）先用逐帧模式按整秒跳格顶上，
-        避免预览条在扫描完成前一直静止。
-        """
-        if self.player.playbackState() != QMediaPlayer.PlaybackState.PlayingState:
-            return
-        if not self.sources:
-            return
-        now = time.monotonic()
-        if not self._keyframes_ready or not self.keyframes:
-            # 扫描未完成：逐帧模式按整秒跟随，1 秒节流避免与扫描抢 IO
-            if now - self._last_filmstrip_refresh < 1.0:
-                return
-            self._request_filmstrip()
-            return
-        if now - self._last_filmstrip_refresh < 0.25:
-            return
-        center = self._nearest_keyframe_time(self.keyframes, self.current_time)
-        if center < 0 or abs(center - self._filmstrip_play_center) < 1e-6:
-            return
-        self._request_filmstrip(center)
-
-    def _on_playback_state(self, state) -> None:
-        playing = state == QMediaPlayer.PlaybackState.PlayingState
-        self._refresh_playback_icons()
-        if playing:
-            if self._video_page_ready:
-                self._show_video_view()
-            else:
-                # 兜底：个别后端不触发 videoFrameChanged 时也能在短时间内切过去
-                QTimer.singleShot(300, self._fallback_video_view)
-        else:
-            self._video_page_ready = False
-            # 暂停/停止后用 ffmpeg 精确抽取当前帧，避免停留在旧画面
-            self._request_preview_frame()
-            self._request_filmstrip()
-
-    def _on_volume_changed(self, value: int) -> None:
-        self.audio_output.setVolume(max(0.0, min(1.0, value / 100.0)))
-        if value > 0 and self.audio_output.isMuted():
-            self.audio_output.setMuted(False)
-            self.btn_mute.setChecked(False)
-        self._refresh_playback_icons()
-
-    def _toggle_mute(self, checked: bool) -> None:
-        self.audio_output.setMuted(checked)
-        self._refresh_playback_icons()
-
-    def _update_time_label(self) -> None:
-        total = self.sources[0].duration if self.sources else 0.0
-        self.time_label.setText(f"{format_time(self.current_time)} / {format_time(total)}")
-
-    # ------------------------------------------------------------------
-    # 定位与选段
-    # ------------------------------------------------------------------
-    def _frame_interval(self) -> float:
-        """按视频标称帧率返回一帧的时长（秒）。"""
-        fps = 30.0
-        if self.sources:
-            streams = self.sources[0].video_streams()
-            if streams:
-                try:
-                    fps = float(Fraction(streams[0].r_frame_rate or "30/1"))
-                except (ValueError, ZeroDivisionError):
-                    fps = 30.0
-        if fps <= 0 or fps > 1000:
-            fps = 30.0
-        return 1.0 / fps
-
-    def step(self, direction: int, mode: str) -> None:
-        if not self.sources:
-            return
-        # 步进时先暂停，避免播放中的实时画面覆盖静帧预览
-        if self.player.playbackState() == QMediaPlayer.PlaybackState.PlayingState:
-            self.player.pause()
-        duration = self.sources[0].duration
-        t = self.current_time
-        if mode == "frame":
-            # 对齐到整帧边界后再移动一帧，避免浮点累积导致画面不变化
-            interval = self._frame_interval()
-            t = round(t / interval) * interval + direction * interval
-        elif mode == "1s":
-            t += direction * 1.0
-        elif mode == "30s":
-            t += direction * 30.0
-        t = max(0.0, min(duration, t))
-        self.seek(t)   # seek 内部已请求静帧与帧预览条，避免重复抽帧
-
-    def set_in_point(self) -> None:
-        if not self.sources:
-            return
-        self.in_point = self.current_time
-        if self.in_point >= self.out_point:
-            self.out_point = min(self.sources[0].duration, self.in_point + 0.1)
-        self.edit_in.setSeconds(self.in_point)
-        self.edit_out.setSeconds(self.out_point)
-        self.timeline.setInOut(self.in_point, self.out_point)
-
-    def set_out_point(self) -> None:
-        if not self.sources:
-            return
-        self.out_point = self.current_time
-        if self.out_point <= self.in_point:
-            self.in_point = max(0.0, self.out_point - 0.1)
-        self.edit_in.setSeconds(self.in_point)
-        self.edit_out.setSeconds(self.out_point)
-        self.timeline.setInOut(self.in_point, self.out_point)
-
-    def _on_in_changed(self, value: float) -> None:
-        self.in_point = min(value, max(0.0, self.out_point - 0.01))
-        self.edit_in.setSeconds(self.in_point)
-        self.timeline.setInOut(self.in_point, self.out_point)
-
-    def _on_out_changed(self, value: float) -> None:
-        duration = self.sources[0].duration if self.sources else 0.0
-        self.out_point = max(value, min(duration, self.in_point + 0.01))
-        self.edit_out.setSeconds(self.out_point)
-        self.timeline.setInOut(self.in_point, self.out_point)
-
-    def add_segment(self, start: float, end: float) -> None:
-        if not self.sources:
-            show_info(self, tr("提示"), tr("请先打开视频文件"))
-            return
-        duration = self.sources[0].duration
-        start = max(0.0, min(float(start), duration))
-        end = max(0.0, min(float(end), duration))
-        if end - start < 0.05:
-            show_info(self, tr("提示"), tr("片段时长太短，请重新选择"))
-            return
-        if not self.app_settings.allow_segment_overlap():
-            for existing in self.segments:
-                # 完全重复或时间段交叠都视为冲突；首尾刚好相接不算重叠
-                if start < existing.end - 1e-6 and existing.start < end - 1e-6:
-                    show_info(
-                        self, tr("提示"),
-                        f"{tr('该时间段与已有片段重叠，请勿重复添加')}\n"
-                        f"{format_time(existing.start)} → {format_time(existing.end)}",
-                    )
-                    return
-        seg = Segment(start=start, end=end, id=self._next_segment_id)
-        self._next_segment_id += 1
-        self.segments.append(seg)
-        # 按片段开始时间排序：允许先选后面的片段再补选前面的，
-        # 列表与导出顺序都按时间轴先后，而不是添加顺序。
-        self.segments.sort(key=lambda s: s.start)
-        self._update_segment_ui()
-        self._thumb_loader.add(seg.id, self.sources[0].path, seg.start)
-
-    def remove_segment(self, seg_id: int) -> None:
-        self.segments = [s for s in self.segments if s.id != seg_id]
-        self._update_segment_ui()
-
-    def clear_segments(self) -> None:
-        if not self.segments:
-            return
-        if ask_yes_no(self, tr("确定清空所有片段吗？")):
-            self.segments = []
-            self._update_segment_ui()
-
-    def _locate_segment(self, seg_id: int, which: str = "start") -> None:
-        seg = next((s for s in self.segments if s.id == seg_id), None)
-        if not seg:
-            return
-        # 结束时间定位到结束帧：往前退一帧，保证落点仍在片段内的最后一帧
-        t = seg.end - self._frame_interval() if which == "end" else seg.start
-        self.seek(max(0.0, t))
-
-    def _on_thumb_ready(self, seg_id: int, path: str) -> None:
-        seg = next((s for s in self.segments if s.id == seg_id), None)
-        if seg:
-            seg.thumbnail = path
-        self.segment_panel.updateThumbnail(seg_id, path)
-
-    def _update_segment_ui(self) -> None:
-        self.segment_panel.setSegments(self.segments)
-        self.timeline.setSegments(self.segments)
-
-    # ------------------------------------------------------------------
-    # 轨道与章节
-    # ------------------------------------------------------------------
-    def _update_track_ui(self) -> None:
-        self.track_panel.setData(self.sources, self.chapters)
-
-    def add_external(self, kind: str) -> None:
-        if not self.sources:
-            show_info(self, tr("提示"), tr("请先打开主视频"))
-            return
-        all_files = tr("所有文件 (*.*)")
-        if kind == "audio":
-            filt = f"{tr('音频文件 (*.mp3 *.aac *.m4a *.flac *.wav *.ogg *.opus *.wma)')};;{all_files}"
-        else:
-            filt = f"{tr('字幕文件 (*.srt *.ass *.ssa *.vtt)')};;{all_files}"
-        path, _ = QFileDialog.getOpenFileName(
-            self, tr("添加外部音轨") if kind == "audio" else tr("添加外部字幕"), "", filt
-        )
-        if path:
-            self.add_external_path(kind, path)
-
-    def add_external_path(self, kind: str, path: str) -> None:
-        if not self.sources:
-            show_info(self, tr("提示"), tr("请先打开主视频"))
-            return
-        path = native_path(path)
-        wanted = "audio" if kind == "audio" else "subtitle"
-        try:
-            source = probe_media(path, len(self.sources))
-        except Exception as exc:
-            show_warning(self, tr("添加失败"), str(exc))
-            return
-        source.streams = [s for s in source.streams if s.codec_type == wanted]
-        if not source.streams:
-            show_warning(self, tr("添加失败"), tr("文件中未找到可用轨道"))
-            return
-        for stream in source.streams:
-            stream.external = True
-        self.sources.append(source)
-        self._update_track_ui()
-
-    def remove_track(self, input_index: int, stream_index: int) -> None:
-        if input_index == 0:
-            show_info(
-                self, tr("提示"),
-                tr("主视频文件自带的轨道不可移除，只能取消勾选（导出时不包含该轨道）。"),
-            )
-            return
-        src = next((s for s in self.sources if s.input_index == input_index), None)
-        if not src:
-            return
-        src.streams = [s for s in src.streams if s.index != stream_index]
-        if not src.streams:
-            self.sources.remove(src)
-            for i, source in enumerate(self.sources):
-                source.input_index = i
-                for stream in source.streams:
-                    stream.input_index = i
-        self._update_track_ui()
-
-    def _renumber_chapters(self) -> None:
-        """按时间点顺序重新编号章节标题（增删后都调用）。"""
-        self.chapters.sort(key=lambda c: c.time)
-        for i, chapter in enumerate(self.chapters, start=1):
-            chapter.title = tr("章节 {n}").format(n=i)
-
-    def add_chapter(self) -> None:
-        if not self.sources:
-            show_info(self, tr("提示"), tr("请先打开视频文件"))
-            return
-        t = self.current_time
-        # 同一时间点（毫秒级精度）只允许一个章节
-        if any(abs(ch.time - t) < 0.001 for ch in self.chapters):
-            show_info(self, tr("提示"), tr("该时间点已有章节，请勿重复添加"))
-            return
-        self.chapters.append(Chapter(t, ""))
-        self._renumber_chapters()
-        self._update_track_ui()
-
-    def remove_chapter(self, row: int) -> None:
-        if 0 <= row < len(self.chapters):
-            self.chapters.pop(row)
-            self._renumber_chapters()
-            self._update_track_ui()
-
-    # ------------------------------------------------------------------
-    # 设置与导出
-    # ------------------------------------------------------------------
-    def open_settings(self) -> None:
-        old_mode = self.app_settings.ui_scale_mode()
-        old_percent = self.app_settings.ui_scale_percent()
-        dialog = SettingsDialog(
-            self.app_settings.output_dir(), self.app_settings.language(),
-            self.app_settings.theme(), self.app_settings.allow_segment_overlap(),
-            old_mode, old_percent, self.app_settings.log_retention_days(), self,
-        )
-        if dialog.exec() == QDialog.DialogCode.Accepted:
-            (output_dir, language, theme, allow_overlap,
-             scale_mode, scale_percent, log_days) = dialog.values()
-            if not output_dir:
-                output_dir = default_output_dir()
-            os.makedirs(output_dir, exist_ok=True)
-            self.app_settings.set_output_dir(output_dir)
-            self.app_settings.set_language(language)
-            self.app_settings.set_theme(theme)
-            self.app_settings.set_allow_segment_overlap(allow_overlap)
-            self.app_settings.set_ui_scale_mode(scale_mode)
-            self.app_settings.set_ui_scale_percent(scale_percent)
-            self.app_settings.set_log_retention_days(log_days)
-            removed = cleanup_old_logs(log_days)
-            log_info(f"设置保存后清理过期日志 {removed} 个（有效期 {log_days} 天）")
-            set_language(language)
-            self._apply_appearance(theme, scale_mode, scale_percent,
-                                   old_mode, old_percent)
-            self.export_panel.setOutputDir(output_dir)
-            self.retranslate()
-            self.timeline.canvas.update()
-
-    def _apply_appearance(self, theme: str, scale_mode: str, scale_percent: int,
-                          old_mode: str, old_percent: int) -> None:
-        """缩放/主题变化后：重算 Metrics、重设字体与样式、等比调整已有控件与窗口。"""
-        from ..core.ui_scale import metrics as get_metrics, rescale_widget_tree
-
-        m = get_metrics()
-        if m is None:
-            apply_theme(QApplication.instance(), theme)
-            return
-        old_scale = (old_percent / 100.0) if old_mode == "manual" else m.scale
-        new_scale = m.recompute()
-        apply_theme(QApplication.instance(), theme, m)
-        m.apply_font(QApplication.instance())
-        rescale_widget_tree(self, new_scale / max(old_scale, 0.01))
-        self._refresh_playback_icons()
-        self._refresh_filmstrip_button()
-        self._refresh_timeline_buttons()
-        self.segment_panel.fix_header_height()
-        self._apply_pane_widths()
-        if not self.isMaximized():
-            ratio = new_scale / max(old_scale, 0.01)
-            self.resize(
-                max(self.minimumWidth(), min(self.width() * ratio,
-                                             QGuiApplication.primaryScreen().availableGeometry().width())),
-                max(self.minimumHeight(), min(self.height() * ratio,
-                                              QGuiApplication.primaryScreen().availableGeometry().height())),
-            )
-
-    def open_cache_cleanup(self) -> None:
-        """设置 → 缓存清理：手动查看并清理 cxvc* / cx-video-cutter-* 残留缓存。"""
-        from .cleanup_dialog import CleanupDialog
-        CleanupDialog("cache", self).exec()
-
-    def open_log_cleanup(self) -> None:
-        """设置 → 日志清理：手动查看并清理 log 目录下的日志。"""
-        from .cleanup_dialog import CleanupDialog
-        CleanupDialog("log", self).exec()
-
-    def open_export_dialog(self) -> None:
-        # 在打开导出页之前就拦截，避免用户到了导出页才看到“没有片段”
-        if not self.sources:
-            show_info(self, tr("提示"), tr("请先打开视频文件"))
-            return
-        if not self.segments:
-            show_info(self, tr("提示"), tr("请至少添加一个片段后再导出"))
-            return
-        self.export_panel._update_settings()
-        self.export_dialog.show()
-        self.export_dialog.raise_()
-        self.export_dialog.activateWindow()
-
-    def start_export(self) -> None:
-        if not self.sources:
-            show_info(self, tr("提示"), tr("请先打开视频文件"))
-            return
-        if not self.segments:
-            show_info(self, tr("提示"), tr("请至少添加一个片段"))
-            return
-
-        self.export_panel._update_settings()
-        settings = self.export_panel.settings
-        if not settings.output_file:
-            # 没有指定输出文件时回到目录选择，并为该文件生成默认路径
-            directory = QFileDialog.getExistingDirectory(
-                self, tr("选择输出目录"), settings.output_dir or default_output_dir()
-            )
-            if not directory:
-                return
-            self.export_panel.setOutputDir(directory)
-            settings = self.export_panel.settings
-        output_dir = os.path.dirname(settings.output_file) or settings.output_dir
-        try:
-            os.makedirs(output_dir, exist_ok=True)
-        except OSError as exc:
-            show_warning(self, tr("提示"), str(exc))
-            return
-
-        self.export_panel.setBusy(True)
-        self.export_panel.setProgress(0, tr("准备导出…"))
-        self.export_dialog.setBusy(True)
-        self._taskbar.set_hwnd(int(self.winId()))
-        self._taskbar.set_state(self._taskbar.TBPF_NORMAL)
-        self._taskbar.set_value(0)
-        self._worker = ExportWorker(
-            settings, list(self.sources), list(self.segments), list(self.chapters),
-            list(self.keyframes) if self._keyframes_ready else [], self,
-        )
-        self._worker.progress.connect(self._on_export_progress)
-        self._worker.succeeded.connect(self._on_export_done)
-        self._worker.failed.connect(self._on_export_failed)
-        self._worker.cancelled.connect(self._on_export_cancelled)
-        self._worker.start()
-
-    def _on_export_progress(self, value: int, message: str) -> None:
-        self.export_panel.setProgress(value, message)
-        self._taskbar.set_value(value)
-
-    def _on_export_done(self, outputs: List[str]) -> None:
-        self._taskbar.set_value(100)
-        self.export_panel.reset()
-        self.export_dialog.setBusy(False)
-        self._taskbar.reset()
-        show_info(self, tr("完成"), tr("导出完成：") + "\n".join(outputs))
-
-    def _on_export_failed(self, message: str) -> None:
-        self._taskbar.set_state(self._taskbar.TBPF_ERROR)
-        self.export_panel.reset()
-        self.export_dialog.setBusy(False)
-        self._taskbar.reset()
-        show_warning(self, tr("导出失败"), message)
-
-    def _on_export_cancelled(self, success: bool, reason: str) -> None:
-        self.export_panel.reset()
-        self.export_dialog.setBusy(False)
-        self._taskbar.reset()
-        if success:
-            show_info(self, tr("取消成功"), tr("取消成功"))
-        else:
-            show_warning(self, tr("取消失败"), tr("取消失败") + "：" + reason)
-
-    def cancel_export(self) -> None:
-        if self._worker and self._worker.isRunning():
-            self._worker.cancel()
-            self.export_panel.setProgress(0, tr("正在取消…"))
-
-    # ------------------------------------------------------------------
-    # 语言切换
-    # ------------------------------------------------------------------
     def retranslate(self) -> None:
         self.setWindowTitle(tr("CXVideoCutter - 无损视频剪辑"))
         self.toolbar.setWindowTitle(tr("主工具栏"))
@@ -1472,21 +725,6 @@ class MainWindow(QMainWindow):
         self.export_dialog.retranslate()
         self.timeline.canvas.update()
 
-    def _check_update(self) -> None:
-        """帮助 → 更新：打开更新弹窗，检查并下载新版。"""
-        from .update_dialog import UpdateDialog
-        dlg = UpdateDialog(self)
-        dlg.exec()
-
-    def _about(self) -> None:
-        about_text = tr("关于文本")
-        if about_text.startswith("CXVideoCutter"):
-            about_text = about_text.replace(
-                "CXVideoCutter", f"CXVideoCutter {APP_VERSION_TAG}", 1
-            )
-        else:
-            about_text = f"CXVideoCutter {APP_VERSION_TAG}\n\n" + about_text
-        show_about(self, tr("关于"), about_text + probe_version())
 
     def closeEvent(self, event) -> None:  # noqa: N802
         geometry = self.geometry()

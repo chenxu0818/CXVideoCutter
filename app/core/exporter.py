@@ -4,9 +4,12 @@ from __future__ import annotations
 
 import bisect
 import os
+import re
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from fractions import Fraction
 import shutil
 import subprocess
+import sys
 import tempfile
 import threading
 from datetime import datetime
@@ -29,6 +32,25 @@ NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
 # _run_ffmpeg 用这两个标记向 ExportWorker 区分「取消成功 / 取消失败」
 CANCEL_OK = "__CXVC_CANCEL_OK__"
 CANCEL_FAIL_PREFIX = "__CXVC_CANCEL_FAIL__:"
+
+# 多段导出并发上限：默认 2，可用环境变量 CXVC_EXPORT_WORKERS 覆盖（1~4）。
+# 过高的并发会让多个 ffmpeg 争抢磁盘与 CPU，反而拖慢无损复制。
+DEFAULT_EXPORT_WORKERS = 2
+MAX_EXPORT_WORKERS = 4
+
+
+def export_workers(override: int | None = None) -> int:
+    """返回实际并发 worker 数（1 表示串行）。"""
+    raw = override
+    if raw is None:
+        raw = getattr(sys, "CXVC_EXPORT_WORKERS", None)
+    if raw is None:
+        raw = os.environ.get("CXVC_EXPORT_WORKERS", DEFAULT_EXPORT_WORKERS)
+    try:
+        value = int(raw)
+    except (TypeError, ValueError):
+        value = DEFAULT_EXPORT_WORKERS
+    return max(1, min(MAX_EXPORT_WORKERS, value))
 
 
 def _kill_process_tree(proc: subprocess.Popen) -> tuple[bool, str]:
@@ -183,6 +205,47 @@ def _run_ffmpeg(
 def _concat_line(path: str) -> str:
     # 用跨平台清单转义：Windows 转 /，macOS 保留 POSIX 路径
     return f"file '{ffconcat_path(path)}'\n"
+
+
+def _target_ext_value(settings: ExportSettings, main: MediaSource) -> str:
+    if settings.container == "mkv":
+        return "mkv"
+    if settings.container == "mp4":
+        return "mp4"
+    return main.ext or "mp4"
+
+
+def output_target(
+    settings: ExportSettings, main: MediaSource, stamp: str | None = None
+) -> tuple[str, str, str]:
+    """返回 (输出目录, 主文件名, 扩展名)，供实际导出与覆盖预检共用。"""
+    stamp = stamp or datetime.now().strftime("%Y%m%d_%H%M%S")
+    stem = os.path.splitext(os.path.basename(main.path))[0]
+    output_file = native_path((settings.output_file or "").strip())
+    if output_file:
+        out_dir = (native_path(os.path.dirname(output_file))
+                   or native_path(settings.output_dir))
+        out_stem = os.path.splitext(os.path.basename(output_file))[0] or f"{stem}_{stamp}"
+    else:
+        out_dir = native_path(settings.output_dir)
+        out_stem = f"{stem}_{stamp}"
+    return out_dir, out_stem, _target_ext_value(settings, main)
+
+
+def segment_output_name(out_stem: str, index: int, ext: str) -> str:
+    """分段导出文件名后缀走 i18n：中文 _片段01，英文 _part01。"""
+    return f"{out_stem}_{tr('片段')}{index:02d}.{ext}"
+
+
+def predicted_output_paths(
+    settings: ExportSettings, main: MediaSource, segments: List[Segment]
+) -> List[str]:
+    """预测本次导出将写入的所有最终文件路径（用于覆盖前确认）。"""
+    out_dir, out_stem, ext = output_target(settings, main)
+    if settings.mode == "merge":
+        return [os.path.join(out_dir, f"{out_stem}.{ext}")]
+    return [os.path.join(out_dir, segment_output_name(out_stem, i + 1, ext))
+            for i in range(len(segments))]
 
 
 def _copy_trailing_trim(source: MediaSource) -> float:
@@ -368,46 +431,31 @@ class ExportWorker(QThread):
             outputs: List[str] = []
             concat_lines: List[str] = []
 
-            stem = os.path.splitext(os.path.basename(main.path))[0]
             # 每次导出使用独立时间戳，避免重复导出时覆盖同名文件
             stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+            out_dir, out_stem, _ = output_target(self.settings, main, stamp)
             log_info(f"导出时间戳={stamp}")
-
-            # 输出文件（含用户自定义文件名）优先；未指定时回退到输出目录 + 时间戳命名
-            output_file = native_path(self.settings.output_file.strip())
-            if output_file:
-                out_dir = native_path(os.path.dirname(output_file)) or native_path(
-                    self.settings.output_dir
-                )
-                out_stem, out_ext = os.path.splitext(os.path.basename(output_file))
-                if not out_stem:
-                    out_stem = f"{stem}_{stamp}"
-            else:
-                out_dir = native_path(self.settings.output_dir)
-                out_stem = f"{stem}_{stamp}"
-                out_ext = ""
             if out_dir:
                 os.makedirs(out_dir, exist_ok=True)
 
-            for i, seg in enumerate(segment_list):
-                if self.cancel_event.is_set():
-                    self.cancelled.emit(True, "")
-                    return
+            self._emit(0, tr("正在处理片段 {cur}/{total}  ({start} → {end})").format(
+                cur=1, total=len(segment_list),
+                start=format_time(segment_list[0].start),
+                end=format_time(segment_list[0].end),
+            ))
+
+            # 各片段临时文件/输出文件互不依赖，可在有上限的线程池中并发处理；
+            # 合并步骤仍严格按原始片段顺序读取 concat_lines。
+            workers = export_workers(getattr(self.settings, "max_workers", None))
+            if workers > 1 and len(segment_list) > 1:
+                log_info(f"多段导出并发数={workers}（片段数={len(segment_list)}）")
+
+            def _process_segment(i: int, seg: Segment) -> tuple[str, str, float]:
                 if merge:
                     out_path = os.path.join(temp_dir, f"seg_{i + 1:05d}.{ext}")
                 else:
-                    # 多段分别导出：在用户指定的文件名基础上加片段序号
-                    out_path = os.path.join(
-                        out_dir, f"{out_stem}_片段{i + 1:02d}.{ext}"
-                    )
-
-                self._emit(
-                    int(i * 100 / total),
-                    tr("正在处理片段 {cur}/{total}  ({start} → {end})").format(
-                        cur=i + 1, total=len(segment_list),
-                        start=format_time(seg.start), end=format_time(seg.end),
-                    ),
-                )
+                    # 多段分别导出：在用户指定的文件名基础上加国际化片段序号
+                    out_path = os.path.join(out_dir, segment_output_name(out_stem, i + 1, ext))
 
                 # 合并模式下章节只在最终文件写入，避免临时片段携带重复章节
                 chapter_file = os.path.join(temp_dir, f"chapters_seg_{i + 1}.ffmeta")
@@ -422,9 +470,12 @@ class ExportWorker(QThread):
                 base = i * 100 / total
                 span = 100 / total
 
-                def cb(frac: float, b=base, s=span):
+                def cb(frac: float):
+                    with progress_lock:
+                        seg_fracs[i] = frac
+                        overall = sum(seg_fracs) / len(segment_list)
                     self._emit(
-                        int(b + frac * s),
+                        int(overall * (len(segment_list) * 100 / total)),
                         tr("正在处理片段 {cur}/{total}").format(
                             cur=i + 1, total=len(segment_list)
                         ),
@@ -433,20 +484,59 @@ class ExportWorker(QThread):
                 ok, err = _run_ffmpeg(cmd, seg.duration, cb, self.cancel_event,
                                       context=f"片段{i + 1}")
                 if not ok:
-                    if self._handle_cancel_result(err):
-                        return
+                    if err == CANCEL_OK or err.startswith(CANCEL_FAIL_PREFIX):
+                        return out_path, err, 0.0
                     raise RuntimeError(tr("片段 {n} 剪辑失败：\n{err}").format(n=i + 1, err=err))
-                outputs.append(out_path)
-                line = _concat_line(out_path)
                 # 明确写入真实时长，避免 concat demuxer 用容器元数据估算
                 # 导致下一片段起点出现间隙/重叠（拼接处卡顿的常见原因）。
                 actual = probe_video_duration(out_path)
                 if not actual:
-                    span = probe_video_span(out_path)
-                    actual = span + trim if span > 0 else probe_duration(out_path)
+                    measured = probe_video_span(out_path)
+                    actual = measured + trim if measured > 0 else probe_duration(out_path)
+                return out_path, "", actual
+
+            progress_lock = threading.Lock()
+            seg_fracs = [0.0] * len(segment_list)
+            segment_results: list[tuple[str, str, float] | None] = [None] * len(segment_list)
+            first_error: BaseException | None = None
+            cancel_err = ""
+
+            with ThreadPoolExecutor(max_workers=workers) as pool:
+                futures = {
+                    pool.submit(_process_segment, i, seg): i
+                    for i, seg in enumerate(segment_list)
+                }
+                try:
+                    for future in as_completed(futures):
+                        idx = futures[future]
+                        try:
+                            segment_results[idx] = future.result()
+                        except BaseException as exc:
+                            if first_error is None:
+                                first_error = exc
+                            self.cancel_event.set()
+                except BaseException as exc:
+                    if first_error is None:
+                        first_error = exc
+                    self.cancel_event.set()
+
+            if first_error is not None:
+                if isinstance(first_error, RuntimeError):
+                    raise first_error
+                raise RuntimeError(str(first_error))
+
+            for out_path, err, actual in (r for r in segment_results if r is not None):
+                if err == CANCEL_OK or err.startswith(CANCEL_FAIL_PREFIX):
+                    cancel_err = err
+                    break
+                outputs.append(out_path)
+                line = _concat_line(out_path)
                 if actual > 0:
                     line += f"duration {actual:.6f}\n"
                 concat_lines.append(line)
+            if cancel_err:
+                if self._handle_cancel_result(cancel_err):
+                    return
 
             if merge:
                 if self.cancel_event.is_set():
@@ -507,11 +597,7 @@ class ExportWorker(QThread):
 
     # ------------------------------------------------------------------
     def _target_ext(self, main: MediaSource) -> str:
-        if self.settings.container == "mkv":
-            return "mkv"
-        if self.settings.container == "mp4":
-            return "mp4"
-        return main.ext or "mp4"
+        return _target_ext_value(self.settings, main)
 
     def _build_segment_cmd(
         self,

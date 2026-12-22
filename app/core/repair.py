@@ -410,6 +410,15 @@ def _detect_issues_uncached(
     return result
 
 
+def cached_detect_result(path: str) -> Optional[DetectResult]:
+    """读取已有体检缓存；未命中或工具版本变化时返回 None。
+
+    供主窗口在打开视频时判断是否需要弹「是否检测」：已体检过的文件直接用
+    缓存结果进入修复提示，避免每次打开都重复询问。
+    """
+    return _load_detect_cache(path)
+
+
 def detect_issues(
     path: str,
     progress_cb: Optional[Callable[[int], None]] = None,

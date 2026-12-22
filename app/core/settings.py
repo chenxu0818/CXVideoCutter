@@ -158,3 +158,11 @@ class AppSettings:
     def set_window_geometry(self, value: str) -> None:
         self._settings.setValue("window_geometry", value)
         self._settings.sync()
+
+    def skipped_update(self) -> str:
+        """用户选择「跳过此版本」时记录的版本标签，空字符串表示未跳过。"""
+        return self._settings.value("skipped_update", "", str) or ""
+
+    def set_skipped_update(self, version: str) -> None:
+        self._settings.setValue("skipped_update", str(version or ""))
+        self._settings.sync()

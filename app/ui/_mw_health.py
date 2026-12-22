@@ -1,0 +1,269 @@
+"""录制文件体检、修复与打开视频（MainWindow 混入模块，v1.1.6 拆分）。"""
+
+from __future__ import annotations
+
+import bisect
+import os
+import tempfile
+import time
+from fractions import Fraction
+from typing import List
+
+from PySide6.QtCore import QEvent, QRect, QSize, Qt, QTimer, QUrl
+from PySide6.QtGui import QAction, QDragEnterEvent, QDropEvent, QGuiApplication, QKeySequence, QPixmap
+from PySide6.QtMultimedia import QAudioOutput, QMediaPlayer
+from PySide6.QtMultimediaWidgets import QVideoWidget
+from PySide6.QtWidgets import (
+    QApplication, QDialog, QFileDialog, QFrame, QHBoxLayout, QLabel,
+    QMainWindow, QPushButton, QSizePolicy, QSplitter,
+    QStackedWidget, QToolBar, QVBoxLayout, QWidget,
+)
+
+from ..core.exporter import ExportWorker, predicted_output_paths
+from ..core.ffmpeg import format_time, probe_media, probe_version
+from ..core.i18n import set_language, tr
+from ..core.logger import cleanup_old_logs, log_error, log_info
+from ..core.models import Chapter, MediaSource, Segment
+from ..core.paths import native_path
+from ..core.repair import cached_detect_result, suggested_output
+from ..core.settings import AppSettings, default_output_dir
+from ..core.taskbar_progress import TaskbarProgress
+from ..core.theme import apply_theme, palette
+from ..core.ui_scale import ui_px
+from ..version import APP_VERSION_TAG
+from .app_icon import app_icon
+from .export_dialog import ExportDialog
+from .export_panel import ExportPanel
+from .filmstrip import FilmstripLoader, FilmstripWidget
+from .gesture_slider import GestureSlider
+from .helpers import FrameView, KeyframeLoader, PreviewFrameLoader, ThumbnailLoader, TimeEdit
+from .icons import icon
+from .msgbox import ask_yes_no, show_about, show_info, show_warning
+from .repair_dialog import RepairProgressDialog, RepairReportDialog
+from .scan_dialog import ScanProgressDialog
+from .segment_panel import SegmentPanel
+from .settings_dialog import SettingsDialog
+from .timeline import Timeline
+from .track_panel import TrackPanel
+
+
+class HealthMixin:
+    VIDEO_EXTENSIONS = (".mp4", ".mkv", ".mov", ".avi", ".ts", ".flv", ".webm", ".m4v")
+
+    AUDIO_EXTENSIONS = (".mp3", ".aac", ".m4a", ".flac", ".wav", ".ogg", ".opus", ".wma")
+
+    SUBTITLE_EXTENSIONS = (".srt", ".ass", ".ssa", ".vtt")
+
+
+    def _run_repair_worker(self, worker, dlg, done_signal) -> tuple[bool, object]:
+        """模态运行检测/修复 worker，返回 (是否完成, 结果)。点停止或失败返回 False。"""
+        holder: dict = {"done": False, "value": None, "error": None}
+
+        def on_progress(value: int) -> None:
+            dlg.set_progress(value)
+
+        def on_done(value) -> None:
+            holder["done"] = True
+            holder["value"] = value
+            dlg.accept()
+
+        def on_failed(message: str) -> None:
+            holder["error"] = message
+            dlg.accept()
+
+        worker.progress.connect(on_progress)
+        done_signal.connect(on_done)
+        worker.failed.connect(on_failed)
+        dlg.stopped.connect(worker.stop)
+        dlg.rejected.connect(worker.stop)
+        worker.start()
+        dlg.exec()
+        worker.wait(1500)
+        return holder["done"], holder["error"] or holder["value"]
+
+
+    def _check_and_repair_on_open(self, path: str, result=None) -> tuple[str, bool]:
+        """打开前体检；result 非 None 时复用已有体检结果（缓存命中）。
+
+        用户确认修复则生成新文件并返回其路径。返回 (路径, 是否修复过)。
+        """
+        from .repair_worker import RepairWorker
+        if result is None:
+            dlg = RepairProgressDialog(os.path.basename(path), "detect", self)
+            worker = RepairWorker("detect", path, parent=self)
+            done, result = self._run_repair_worker(worker, dlg, worker.detected)
+            if not done or result is None:
+                return path, False
+        if not result.issues:
+            return path, False
+        report = RepairReportDialog(result, self)
+        if report.exec() != QDialog.DialogCode.Accepted:
+            return path, False
+        if not report.checked_issues:
+            return path, False
+
+        out = suggested_output(path)
+        if os.path.abspath(out) == os.path.abspath(path):
+            out = os.path.splitext(path)[0] + "_repaired" + os.path.splitext(path)[1]
+        dlg2 = RepairProgressDialog(os.path.basename(out), "repair", self)
+        worker2 = RepairWorker("repair", path, result=result, output=out, parent=self)
+        done2, value2 = self._run_repair_worker(worker2, dlg2, worker2.repaired)
+        if not done2 or not isinstance(value2, str) or not os.path.isfile(value2):
+            if worker2._cancelled():
+                return path, False
+            show_warning(self, tr("修复失败"), str(value2 or tr("修复过程中出现错误")))
+            return path, False
+        log_info(f"录制文件已修复: {path} -> {value2}")
+        show_info(self, tr("修复完成"),
+                  tr("已生成修复后的文件：\n{path}\n\n软件将打开修复后的版本。")
+                  .format(path=value2))
+        return value2, True
+
+
+    def repair_video_dialog(self) -> None:
+        """文件菜单：主动选择一个文件体检并修复。"""
+        path, _ = QFileDialog.getOpenFileName(
+            self, tr("选择要修复的视频"), "",
+            f"{tr('视频文件 (*.mp4 *.mkv *.mov *.avi *.ts *.flv *.webm *.m4v)')};;"
+            f"{tr('所有文件 (*.*)')}",
+        )
+        if not path:
+            return
+        path = native_path(path)
+        from .repair_worker import RepairWorker
+        dlg = RepairProgressDialog(os.path.basename(path), "detect", self)
+        worker = RepairWorker("detect", path, parent=self)
+        done, result = self._run_repair_worker(worker, dlg, worker.detected)
+        if not done or result is None:
+            return
+        report = RepairReportDialog(result, self)
+        if report.exec() != QDialog.DialogCode.Accepted:
+            return
+        if not report.checked_issues:
+            show_info(self, tr("无需修复"), tr("没有选择任何可修复的问题，文件保持不变。"))
+            return
+        out = suggested_output(path)
+        dlg2 = RepairProgressDialog(os.path.basename(out), "repair", self)
+        worker2 = RepairWorker("repair", path, result=result, output=out, parent=self)
+        done2, value2 = self._run_repair_worker(worker2, dlg2, worker2.repaired)
+        if not done2 or not isinstance(value2, str) or not os.path.isfile(value2):
+            if not worker2._cancelled():
+                show_warning(self, tr("修复失败"), str(value2 or tr("修复过程中出现错误")))
+            return
+        log_info(f"主动修复录制文件: {path} -> {value2}")
+        show_info(self, tr("修复完成"),
+                  tr("已生成修复后的文件：\n{path}").format(path=value2))
+        if ask_yes_no(self, tr("是否打开修复后的视频？"), tr("修复完成")):
+            self.open_video(value2)
+
+
+    def open_video(self, path: str | None = None) -> None:
+        if not path:
+            path, _ = QFileDialog.getOpenFileName(
+                self, tr("打开视频"), "",
+                f"{tr('视频文件 (*.mp4 *.mkv *.mov *.avi *.ts *.flv *.webm *.m4v)')};;"
+                f"{tr('所有文件 (*.*)')}",
+            )
+        if not path:
+            return
+        path = native_path(path)
+        log_info(f"打开视频: {path}")
+        try:
+            source = probe_media(path, 0)
+            if not source.video_streams():
+                raise RuntimeError(tr("文件中未找到可用轨道"))
+        except Exception as exc:
+            log_error(f"打开视频失败: {path} - {exc}")
+            show_warning(self, tr("提示"), str(exc))
+            return
+
+        # 已有体检缓存则不再重复询问，直接用缓存结果进入修复提示；
+        # 未缓存才询问是否需要体检（选「否」直接打开原文件）。
+        cached = cached_detect_result(path)
+        detect_result = cached
+        if cached is not None:
+            do_check = True
+            log_info(f"体检缓存命中，跳过询问: {path} -> 问题数 {len(cached.issues)}")
+        else:
+            do_check = ask_yes_no(
+                self,
+                tr("是否检测文件提示").format(name=os.path.basename(path)),
+                tr("录制文件体检"),
+                default_yes=True,
+            )
+            log_info(f"体检询问结果: {path} -> {'检测' if do_check else '跳过'}")
+        if do_check:
+            try:
+                new_path, repaired = self._check_and_repair_on_open(path, detect_result)
+            except Exception as exc:
+                log_error(f"录制文件体检失败: {path} - {exc}")
+                new_path, repaired = path, False
+            if repaired:
+                path = new_path
+                source = probe_media(path, 0)
+
+        # 先停掉上一次的扫描线程
+        if self._key_loader and self._key_loader.isRunning():
+            self._key_loader.stop()
+            self._key_loader.wait(2000)
+
+        # 模态扫描关键帧：扫描期间不允许操作软件；点「停止」则取消打开。
+        dlg = ScanProgressDialog(os.path.basename(path), self)
+        loader = KeyframeLoader(path, source.duration, self)
+        result: dict = {"frames": None}
+
+        def on_progress(value: int) -> None:
+            dlg.set_progress(value)
+
+        def on_finished(frames: List[float]) -> None:
+            result["frames"] = frames
+            dlg.accept()
+
+        def on_stopped() -> None:
+            loader.stop()
+
+        dlg.stopped.connect(on_stopped)
+        dlg.rejected.connect(on_stopped)   # 点标题栏 X 关闭也算取消
+        loader.progress.connect(on_progress)
+        loader.finished_load.connect(on_finished)
+        loader.start()
+        dlg.exec()   # 模态，阻塞直到扫描完成或用户点「停止」
+        if result["frames"] is None:
+            # 用户点了「停止」：取消扫描并放弃打开（界面保持打开前的状态）
+            if loader.isRunning():
+                loader.wait(2000)
+            log_info(f"取消打开视频: {path}")
+            return
+
+        self.player.stop()
+        self._video_page_ready = False
+        self.sources = [source]
+        self.segments = []
+        self.chapters = []
+        self.keyframes = []
+        self._keyframes_ready = False
+        self.current_time = 0.0
+        self._next_segment_id = 0
+        duration = source.duration
+        self.in_point = 0.0
+        self.out_point = min(duration, 10.0) if duration > 0 else 0.0
+
+        self.file_label.setText(os.path.basename(path))
+        self.export_panel.setSourcePath(path)
+        self.player.setSource(QUrl.fromLocalFile(path))
+        self.timeline.setMedia(duration, [])
+        self.timeline.setInOut(self.in_point, self.out_point)
+        self.position_slider.setRange(0, int(duration * 1000))
+        # 手势每像素约移动 0.5% 时长，保证长视频也能明显快进
+        self.position_slider.gesture_unit = max(100, int(duration * 1000 / 200))
+        self.edit_in.setSeconds(0)
+        self.edit_out.setSeconds(self.out_point)
+        self.frame_view.clear()
+        self.filmstrip.clear()
+        self.seek(0)   # 先按逐帧模式刷新静帧与帧预览条
+        self._update_segment_ui()
+        self._update_track_ui()
+
+        # 扫描已完成，直接应用结果（不再异步启动 loader）
+        self._key_loader = loader
+        self._on_keyframes(result["frames"])

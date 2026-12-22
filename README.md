@@ -12,17 +12,17 @@ A cross-platform video editing tool built on FFmpeg and PySide6. It focuses on l
 
 ## Features
 
-- Recording health check and repair: opening a video asks whether to run a check. If accepted, it detects common IPTV/DVB recording issues (timestamp gaps, non-zero start time, non-monotonic DTS, incomplete audio tracks, transport errors, duration mismatch). When losslessly repairable issues are found, a dialog explains them and asks whether to repair. Repair only rewrites timestamps — picture and sound are never re-encoded — and the repaired file is opened automatically. Choosing "No" opens the original file directly. The File menu also offers a manual repair entry for any video.
-- Online update: the Help menu "Update" checks GitHub for the latest release, can download the Windows x64 build and offers to open the new version.
+- Recording health check and repair: opening a video uses the cached health-check result to prompt for repair directly without asking again; files without a cached result are asked whether to run a check. Checking detects common IPTV/DVB recording issues (timestamp gaps, non-zero start time, non-monotonic DTS, incomplete audio tracks, transport errors, duration mismatch). When losslessly repairable issues are found, a dialog explains them and asks whether to repair. Repair only rewrites timestamps — picture and sound are never re-encoded — and the repaired file is opened automatically. Choosing "No" opens the original file directly. The File menu also offers a manual repair entry for any video.
+- Online update: the Help menu "Update" checks GitHub for the latest release, downloads the matching build for Windows x64, Windows ARM64 or macOS Apple Silicon, verifies its official SHA256 and offers to open the new version; "Skip this version" is also supported.
 - Multi-segment selection: add segments with the In / Out buttons or by dragging on the timeline. Supports frame-step, 1-second and 30-second seeking. Timeline dragging creates segments of at least 60 seconds (other selection methods are not restricted) to avoid accidental picks.
 - Frame strip: the number of preview frames adapts to the window size. Once keyframe scanning finishes, each thumbnail shows a real keyframe with its timestamp down to milliseconds; clicking a frame seeks to it.
 - Volume control: preview playback supports volume adjustment and mute.
 - Fixed layout: the video preview fills the available height, the frame strip can be collapsed to enlarge the video area, the right panel is fixed at 280px, and there is no horizontal drag handle between the panels.
 - Playback controls: play / pause, stop and mute are icon-only buttons (no text), following the CXPurePlayer design.
 - Lossless export: at original resolution the video, audio and subtitle streams are copied without re-encoding — the fastest option. In merge mode, cut boundaries snap to keyframes and the trailing B-frame is trimmed so joined segments play without a hitch.
-- Output file: specify the full output path (with a default filename) in the export settings and rename it before exporting; multi-segment exports append a segment number to the filename.
+- Output file: specify the full output path (with a default filename) in the export settings and rename it before exporting; existing target files are listed for overwrite confirmation; separate exports append a localized segment suffix (`_part01` in English, `_片段01` in Chinese).
 - Re-encode export: 720p / 1080p / 4K use libx264 for video while audio stays copied.
-- Export modes: export segments as separate files, or process them and merge into one file.
+- Export modes: export segments as separate files, or process them and merge into one file; segment processing uses bounded concurrency (default 2, configurable via `CXVC_EXPORT_WORKERS`).
 - Container format: keep the source format or choose MKV / MP4.
 - Track management: shows video, audio, subtitle and attachment tracks from the main video with export checkboxes; supports adding external audio / subtitle tracks.
 - Chapter management: add chapters at time points and export them as FFmetadata; chapter times are remapped when merging.
@@ -36,19 +36,19 @@ A cross-platform video editing tool built on FFmpeg and PySide6. It focuses on l
 - Persistent settings: output directory, language, theme and the segment-overlap setting are stored locally in `settings.ini`.
 - Logging: daily logs under `log/YYYY-MM-DD.log` record export commands, FFmpeg output and errors.
 - Safe cancellation: export can be cancelled; the FFmpeg process tree is terminated and temporary files are cleaned up.
-- Log management: the Log menu lists logs by date and shows their contents. Settings has a numeric log-retention field (1–365 days, default 30); expired logs are removed on startup and whenever settings are saved.
+- Log retention: Settings has a numeric log-retention field (1–365 days, default 30); expired logs are removed on startup and whenever settings are saved. Viewing and cleaning logs are both available under Settings > Log Cleanup.
 - Cache & log cleanup: the Settings menu has "Cache cleanup" and "Log cleanup" entries that list leftover cache (keyframes, health-check results, filmstrips, thumbnails, etc.) and log files in a table with size and date. Plain-text files can be opened directly; every entry can be opened in its folder or removed individually. The dialogs have a fixed size.
 - Taskbar progress: on Windows, export progress is shown on the taskbar icon and reset automatically on failure / cancellation.
 
 ## Download and install
 
-Current version: **v1.1.5**. Download the build for your platform from [Releases](https://github.com/chenxu0818/CXVideoCutter/releases) (all filenames include the version number):
+Current version: **v1.1.6**. Download the build for your platform from [Releases](https://github.com/chenxu0818/CXVideoCutter/releases) (all filenames include the version number):
 
 | Platform              | File                                     | Notes                          |
 | ------------------- | -------------------------------------- | ---------------------------- |
-| Windows x64         | `CXVideoCutter-v1.1.5-win-x64.exe`     | For 64-bit Windows             |
-| Windows ARM64       | `CXVideoCutter-v1.1.5-win-arm64.exe`   | For ARM64 Windows devices      |
-| macOS Apple Silicon | `CXVideoCutter-v1.1.5-macos-arm64.zip` | Unzip to get `CXVideoCutter.app` |
+| Windows x64         | `CXVideoCutter-v1.1.6-win-x64.exe`     | For 64-bit Windows             |
+| Windows ARM64       | `CXVideoCutter-v1.1.6-win-arm64.exe`   | For ARM64 Windows devices      |
+| macOS Apple Silicon | `CXVideoCutter-v1.1.6-macos-arm64.zip` | Unzip to get `CXVideoCutter.app` |
 
 On macOS, if Gatekeeper blocks the first launch, right-click the `.app` and choose Open, or allow it in System Settings → Privacy & Security. The release bundle is ad-hoc signed; notarization is still required for distribution to others.
 
@@ -66,7 +66,7 @@ On macOS, if Gatekeeper blocks the first launch, right-click the `.app` and choo
 
 - The timeline supports single-click seeking, drag-to-select (at least 60 seconds) and `Ctrl + scroll` to zoom; trackpad pinch also zooms, and two-finger swipe scrubs / seeks.
 - Videos can be dropped onto the window; the progress and volume sliders support trackpad two-finger swipes.
-- The "Selected Segments" panel on the right shows the first-frame thumbnail, in / out times and duration; segments can be repositioned or deleted.
+- The "Selected Segments" panel on the right shows the first-frame thumbnail, in / out times and duration; double-click the start or end time to seek there, or click the red trash button to delete a segment.
 - Disable "Allow Segment Overlap" in Settings to prevent adding overlapping time ranges.
 
 ### Tracks and chapters

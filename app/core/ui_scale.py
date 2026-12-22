@@ -134,29 +134,46 @@ def metrics() -> Metrics | None:
     return _metrics
 
 
-def apply(choice: str | None) -> float:
-    """兼容旧接口：按字符串比例直接设置缩放。"""
+class _FallbackSettings:
+    """未显式 init_metrics 时的缺省缩放设置（auto 或指定比例）。"""
+
+    def __init__(self, choice: str | None = None) -> None:
+        self.choice = choice
+
+    def ui_scale_mode(self) -> str:
+        return AUTO if self.choice in (None, AUTO) else MANUAL
+
+    def ui_scale_percent(self) -> int:
+        try:
+            return int(round(float(self.choice) * 100))
+        except (TypeError, ValueError):
+            return 100
+
+
+def ensure_metrics(choice: str | None = None) -> Metrics:
+    """返回全局唯一 Metrics；未初始化时按 auto / choice 建立一次。
+
+    所有缩放衍生（factor、ui_px、scale_stylesheet、Metrics.s）共用这一入口，
+    避免部分模块用 1.0、部分模块用真实比例的两套尺寸源。
+    """
     global _metrics
     if _metrics is None:
-        class _FallbackSettings:
-            def ui_scale_mode(self) -> str:
-                return AUTO if choice in (None, AUTO) else MANUAL
-            def ui_scale_percent(self) -> int:
-                try:
-                    return int(round(float(choice) * 100))
-                except (TypeError, ValueError):
-                    return 100
-        _metrics = Metrics(_FallbackSettings())
-    return _metrics.scale
+        _metrics = Metrics(_FallbackSettings(choice))
+    return _metrics
+
+
+def apply(choice: str | None) -> float:
+    """兼容旧接口：按字符串比例直接设置缩放。"""
+    return ensure_metrics(choice).scale
 
 
 def factor() -> float:
-    return _metrics.scale if _metrics is not None else 1.0
+    return ensure_metrics().scale
 
 
 def ui_px(value: float) -> int:
     """把设计时的逻辑像素换算为当前缩放下的像素值。"""
-    return _metrics.s(value) if _metrics is not None else max(1, round(float(value)))
+    return ensure_metrics().s(value)
 
 
 def scale_stylesheet(qss: str, fixed_css: str = "") -> str:

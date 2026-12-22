@@ -25,6 +25,21 @@ from dataclasses import dataclass
 
 from .settings import app_root
 
+# 本软件在临时目录写入的持久缓存目录名（启动自动清理 / 手动清理的唯一来源）
+CACHE_DIR_NAMES = (
+    "cxvc-keyframes",
+    "cxvc-detect",
+    "cxvc-filmstrip",
+    "cx-video-cutter-thumbs",
+)
+
+# 临时目录根下本软件生成的单文件缓存前缀（主预览帧、主题星空图、勾选标记图）
+CACHE_FILE_PREFIXES = (
+    "cxvc_preview_frame",
+    "cxvc_starfield",
+    "cxvc_indicator_",
+)
+
 # 打开文件上限：超过 5 MB 不允许用记事本打开（避免卡死 / 大文本）。
 OPEN_FILE_LIMIT = 5 * 1024 * 1024
 
@@ -149,6 +164,15 @@ def cache_entries() -> list[CleanupEntry]:
 def log_entries() -> list[CleanupEntry]:
     """用户数据 log 目录下的所有 .log 文件。"""
     return _entries_in(log_root(), lambda name, path: name.lower().endswith(".log"))
+
+
+def is_expired(path: str, cutoff: float) -> bool:
+    """最后修改时间早于 cutoff（且大于 0）视为过期；未来时间不删。"""
+    try:
+        mtime = os.path.getmtime(path)
+    except OSError:
+        return False
+    return 0 < mtime < cutoff
 
 
 def format_date(entry: CleanupEntry) -> str:

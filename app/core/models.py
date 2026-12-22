@@ -105,6 +105,7 @@ class ExportSettings:
     container: str = "original"      # original / mkv / mp4
     output_dir: str = ""             # 兼容旧设置：默认保存目录
     output_file: str = ""            # 完整的输出文件路径（含文件名），为空时回退到目录+默认名
+    max_workers: int = 0             # 多段并发数；0=使用 exporter.export_workers() 默认值
 
     RESOLUTION_HEIGHTS = {
         "original": 0,
