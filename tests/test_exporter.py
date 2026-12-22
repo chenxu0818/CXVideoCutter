@@ -210,5 +210,29 @@ class TestLosslessFramemd5(unittest.TestCase):
             self.assertEqual(out_hashes, src_hashes[:len(out_hashes)])
 
 
+class TestV120Fixes(unittest.TestCase):
+    def test_fixed_stamp_shared_by_precheck_and_worker(self):
+        set_language("zh_CN")
+        settings = ExportSettings(output_file=r"D:\out\movie.ts", mode="split")
+        main = _source()
+        segments = [Segment(start=0.0, end=1.0), Segment(start=1.0, end=2.0)]
+        stamp = "20261222_180000"
+        predicted = predicted_output_paths(settings, main, segments, stamp=stamp)
+        worker = ExportWorker(settings, [main], segments, [], stamp=stamp)
+        self.assertEqual(worker.stamp, stamp)
+        out_dir, out_stem, _ = output_target(settings, main, stamp)
+        self.assertEqual(predicted, [
+            os.path.join(out_dir, f"{out_stem}_片段01.ts"),
+            os.path.join(out_dir, f"{out_stem}_片段02.ts"),
+        ])
+
+    def test_remap_chapters_uses_actual_durations(self):
+        segments = [Segment(start=10.0, end=30.0), Segment(start=50.0, end=70.0)]
+        chapters = [Chapter(15.0, "A"), Chapter(55.0, "C")]
+        mapped = remap_chapters(chapters, segments, [7.5, 12.25])
+        self.assertEqual([(round(c.time, 3), c.title) for c in mapped],
+                         [(5.0, "A"), (12.5, "C")])
+
+
 if __name__ == "__main__":
     unittest.main()

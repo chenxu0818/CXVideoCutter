@@ -10,7 +10,7 @@ from __future__ import annotations
 import os
 import sys
 
-from PySide6.QtCore import QProcess
+from PySide6.QtCore import QProcess, QTimer
 from PySide6.QtWidgets import (
     QDialog, QDialogButtonBox, QFormLayout, QLabel, QLineEdit,
     QPushButton, QVBoxLayout,
@@ -134,15 +134,23 @@ class UpdateDialog(QDialog):
             self.status.setText(tr("更新已下载").format(path=app_path))
             if not ask_yes_no(self, tr("macOS 更新包已解压"), tr("打开新版本"), default_yes=True):
                 return
-            QProcess.startDetached("open", ["-a", app_path])
+            started = QProcess.startDetached("open", ["-a", app_path])
+            launched_path = app_path
         else:
             self.status.setText(tr("更新已下载").format(path=path))
             if not ask_yes_no(self, tr("打开新版本询问"), tr("打开新版本"), default_yes=True):
                 return
-            QProcess.startDetached(path, [], os.path.dirname(path))
-        # 退出当前进程后再启动新版，避免文件占用 / 旧进程残留。
+            started = QProcess.startDetached(path, [], os.path.dirname(path))
+            launched_path = path
+        if not started:
+            message = tr("新版启动失败").format(path=launched_path)
+            self.status.setText(message)
+            show_warning(self, tr("更新"), message)
+            return
+        # 新版已成功拉起后延迟一小段时间再退出旧版：既避免文件占用，
+        # 又不会在新版启动失败时把旧版一并关掉。
         from PySide6.QtWidgets import QApplication
-        QApplication.instance().quit()
+        QTimer.singleShot(1500, QApplication.instance().quit)
 
     # ---------- 生命周期 ----------
     def closeEvent(self, event) -> None:  # noqa: N802 - Qt 回调

@@ -131,11 +131,13 @@ def _is_our_cache_name(name: str) -> bool:
 def _is_mei_cache(name: str, path: str) -> bool:
     """PyInstaller onefile 的 _MEI* 解压目录：纳入历史版本残留，排除当前运行版本。
 
-    - 只认 ``_MEI`` 开头的目录；
-    - 含 ``ffmpeg/ffmpeg.exe`` 或 ``ffmpeg/ffmpeg`` 才是 CXVideoCutter 的
-      （本项目 spec 把 ffmpeg/ffprobe 放进 ``ffmpeg`` 目录）；含 libmpv 的
-      是 CXPurePlayer，必须排除；
-    - 排除 ``sys._MEIPASS``——当前正在运行的这个版本的解压目录，删掉会破坏运行中的程序。
+    归属判定必须严格（不能只凭 ffmpeg/ffmpeg.exe 一个条件，避免误列其他
+    PyInstaller 软件）：同时要求
+    - ``base_library.zip``（PyInstaller 解包标记）；
+    - ``ffmpeg/ffmpeg.exe`` + ``ffmpeg/ffprobe.exe``（本项目 spec 的 datas）；
+    - ``app/resources/icon.ico``（本项目独有图标资源）；
+    - 不含 CXPurePlayer 的 ``bin/libmpv-2.dll``；
+    - 排除 ``sys._MEIPASS``——当前正在运行的这个版本的解压目录。
     """
     if not name.startswith("_MEI") or not os.path.isdir(path):
         return False
@@ -145,9 +147,13 @@ def _is_mei_cache(name: str, path: str) -> bool:
     # 含 libmpv 的是 CXPurePlayer 的解压目录，一律不碰。
     if os.path.isfile(os.path.join(path, "bin", "libmpv-2.dll")):
         return False
+    if not os.path.isfile(os.path.join(path, "base_library.zip")):
+        return False
     ffmpeg_dir = os.path.join(path, "ffmpeg")
-    return (os.path.isfile(os.path.join(ffmpeg_dir, "ffmpeg.exe"))
-            or os.path.isfile(os.path.join(ffmpeg_dir, "ffmpeg")))
+    if not (os.path.isfile(os.path.join(ffmpeg_dir, "ffmpeg.exe"))
+            and os.path.isfile(os.path.join(ffmpeg_dir, "ffprobe.exe"))):
+        return False
+    return os.path.isfile(os.path.join(path, "app", "resources", "icon.ico"))
 
 
 def _is_cache_entry(name: str, path: str) -> bool:
@@ -195,12 +201,42 @@ def format_size(size: int) -> str:
     return f"{size / 1024 ** 3:.1f} GB"
 
 
+def _validate_removable(entry: CleanupEntry) -> str:
+    """删除前二次校验：只允许删缓存根/日志根的直接子项，且仍属于本项目。
+
+    防止条目构造后目录被替换、路径穿越、或误删当前运行中的 _MEIPASS。
+    """
+    path = os.path.normcase(os.path.abspath(entry.path))
+    cache = os.path.normcase(os.path.abspath(cache_root()))
+    logs = os.path.normcase(os.path.abspath(log_root()))
+    parent = os.path.dirname(path)
+    name = os.path.basename(path)
+    if parent not in (cache, logs) or not name or name in (".", ".."):
+        raise RuntimeError("拒绝清理：路径不在允许的缓存/日志目录内")
+    if parent == cache:
+        current = getattr(sys, "_MEIPASS", "") or ""
+        if current and path == os.path.normcase(os.path.abspath(current)):
+            raise RuntimeError("拒绝清理：正在运行的解压目录")
+        if not _is_cache_entry(name, path):
+            raise RuntimeError("拒绝清理：不是本项目的缓存条目")
+    elif not name.lower().endswith(".log"):
+        raise RuntimeError("拒绝清理：不是日志文件")
+    if not (os.path.isfile(path) or os.path.isdir(path)):
+        return ""  # 已被其他进程删除，视为完成
+    if os.path.isdir(path) != entry.is_dir:
+        raise RuntimeError("拒绝清理：条目类型已变化")
+    return path
+
+
 def remove_entry(entry: CleanupEntry) -> None:
-    """删除单个条目；文件用 os.remove，目录用 shutil.rmtree。"""
+    """删除单个条目；删除前重新校验归属与路径，文件用 os.remove，目录用 shutil.rmtree。"""
+    path = _validate_removable(entry)
+    if not path:
+        return
     if entry.is_dir:
-        shutil.rmtree(entry.path)
+        shutil.rmtree(path)
     else:
-        os.remove(entry.path)
+        os.remove(path)
 
 
 def parent_dir(entry: CleanupEntry) -> str:

@@ -91,6 +91,22 @@ class TestDownloadVerification(unittest.TestCase):
             self.assertFalse(os.path.exists(target))
             self.assertFalse(os.path.exists(target + ".part"))
 
+    def test_missing_digest_rejects_download(self):
+        set_language("zh_CN")
+        with tempfile.TemporaryDirectory() as td:
+            target = os.path.join(td, "CXVideoCutter-v9.9.9-win-x64.exe")
+            payload = b"CXVideoCutter fake update payload"
+            url = "file:///" + os.path.join(td, "src.bin").replace("\\", "/")
+            with open(os.path.join(td, "src.bin"), "wb") as fh:
+                fh.write(payload)
+            downloader = uc.UpdateDownloader(url, target, "")
+            errors = []
+            downloader.failed.connect(errors.append)
+            downloader.run()
+            self.assertEqual(errors, [tr("下载缺少摘要")])
+            self.assertFalse(os.path.exists(target))
+            self.assertFalse(os.path.exists(target + ".part"))
+
     def test_digest_match_keeps_file(self):
         with tempfile.TemporaryDirectory() as td:
             target = os.path.join(td, "CXVideoCutter-v9.9.9-win-x64.exe")

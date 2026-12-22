@@ -23,18 +23,32 @@ def _make_box(
     return box
 
 
+def _exec_and_destroy(box: QMessageBox) -> None:
+    """运行模态框并立即销毁，避免连续弹窗时模态栈/焦点残留。
+
+    QMessageBox.exec() 结束只是隐藏对话框，对象仍挂在 parent 上；连续弹窗
+    时上一次的模态状态可能干扰下一次显示。统一限定为窗口模态并在 exec 返回后
+    强制 hide + deleteLater + processEvents。
+    """
+    box.setWindowModality(Qt.WindowModality.WindowModal)
+    box.exec()
+    box.hide()
+    box.deleteLater()
+    QApplication.processEvents()
+
+
 def show_info(parent: QWidget | None, title: str, text: str) -> None:
     box = _make_box(parent, QMessageBox.Icon.Information, title, text)
     ok = box.addButton(tr("确定"), QMessageBox.ButtonRole.AcceptRole)
     box.setDefaultButton(ok)
-    box.exec()
+    _exec_and_destroy(box)
 
 
 def show_warning(parent: QWidget | None, title: str, text: str) -> None:
     box = _make_box(parent, QMessageBox.Icon.Warning, title, text)
     ok = box.addButton(tr("确定"), QMessageBox.ButtonRole.AcceptRole)
     box.setDefaultButton(ok)
-    box.exec()
+    _exec_and_destroy(box)
 
 
 def ask_yes_no(
@@ -47,15 +61,8 @@ def ask_yes_no(
     btn_yes = box.addButton(tr("是"), QMessageBox.ButtonRole.YesRole)
     btn_no = box.addButton(tr("否"), QMessageBox.ButtonRole.NoRole)
     box.setDefaultButton(btn_yes if default_yes else btn_no)
-    # 连续打开视频时，前一次模态框 exec() 结束只是隐藏、并未销毁，仍挂在
-    # parent 上。第二次 exec() 新框时若焦点/模态栈残留，新框可能不显示。
-    # 这里限制为窗口模态、并强制销毁本次对象，保证每次问询都是干净的模态循环。
-    box.setWindowModality(Qt.WindowModality.WindowModal)
-    box.exec()
     clicked = box.clickedButton() is btn_yes
-    box.hide()
-    box.deleteLater()
-    QApplication.processEvents()
+    _exec_and_destroy(box)
     return clicked
 
 
@@ -71,13 +78,9 @@ def ask_download_or_skip(
     btn_skip = box.addButton(tr("跳过此版本"), QMessageBox.ButtonRole.NoRole)
     box.addButton(tr("暂不下载"), QMessageBox.ButtonRole.RejectRole)
     box.setDefaultButton(btn_download)
-    box.setWindowModality(Qt.WindowModality.WindowModal)
-    box.exec()
     clicked = box.clickedButton()
     result = "download" if clicked is btn_download else ("skip" if clicked is btn_skip else "later")
-    box.hide()
-    box.deleteLater()
-    QApplication.processEvents()
+    _exec_and_destroy(box)
     return result
 
 
@@ -90,4 +93,4 @@ def show_about(parent: QWidget | None, title: str, text: str) -> None:
     box = _make_box(parent, QMessageBox.Icon.NoIcon, title, text)
     ok = box.addButton(tr("确定"), QMessageBox.ButtonRole.AcceptRole)
     box.setDefaultButton(ok)
-    box.exec()
+    _exec_and_destroy(box)

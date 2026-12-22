@@ -200,10 +200,17 @@ def _detect_mpeg_audio_layer(path: str, audio_stream: int = 0) -> str:
 
 
 def probe_media(path: str, input_index: int = 0) -> MediaSource:
-    """探测文件信息，返回 MediaSource。失败时抛出异常。"""
+    """探测文件信息，返回 MediaSource。失败时抛出异常。
+
+    必须设超时：损坏文件、卡住的网络盘或挂起的 ffprobe 会永久阻塞调用线程；
+    在拖放打开路径上还会连带冻结 Windows 资源管理器的 OLE 拖放会话。
+    """
     cmd = [FFPROBE, "-v", "error", "-show_format", "-show_streams", "-of", "json", path]
-    proc = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace",
-                          creationflags=NO_WINDOW)
+    try:
+        proc = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8",
+                              errors="replace", timeout=60, creationflags=NO_WINDOW)
+    except subprocess.TimeoutExpired as exc:
+        raise RuntimeError(f"读取媒体信息超时（60 秒）：{path}") from exc
     if proc.returncode != 0 or not proc.stdout.strip():
         raise RuntimeError(f"无法读取媒体信息：{proc.stderr.strip() or path}")
     data = json.loads(proc.stdout)

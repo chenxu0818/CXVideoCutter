@@ -236,13 +236,20 @@ class UpdateDownloader(QThread):
             if total > 0 and received != total:
                 raise IOError(f"incomplete download: {received} / {total} bytes")
             actual = hasher.hexdigest()
-            if self.expected_sha256 and actual != self.expected_sha256:
+            # 官方 Release 资产必须提供 digest；缺少摘要时不再静默放行，
+            # 否则下载到错误或被替换的安装包也无法察觉。
+            if not self.expected_sha256:
+                log_error("[更新] 官方未提供 SHA256 摘要，拒绝安装下载包")
+                self._cleanup(temp)
+                self.failed.emit(tr("下载缺少摘要"))
+                return
+            if actual != self.expected_sha256:
                 log_error(f"[更新] SHA256 不匹配：期望 {self.expected_sha256}，实际 {actual}")
                 self._cleanup(temp)
                 self.failed.emit(tr("下载校验失败"))
                 return
             os.replace(temp, self.target)
-            log_info(f"[更新] 下载完成（SHA256 校验{'通过' if self.expected_sha256 else '无摘要'}）：{self.target}")
+            log_info(f"[更新] 下载完成（SHA256 校验通过）：{self.target}")
             self.finished_ok.emit(self.target)
         except Exception as exc:
             self._cleanup(temp)

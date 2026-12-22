@@ -14,8 +14,9 @@ if ROOT not in sys.path:
 
 from app.core import cache_cleanup, cleanup, ui_scale  # noqa: E402
 from app.core.cleanup import (  # noqa: E402
-    CleanupEntry, CACHE_DIR_NAMES, CACHE_FILE_PREFIXES, _is_our_cache_name,
-    cache_entries, can_open_file, format_size, is_expired,
+    CleanupEntry, CACHE_DIR_NAMES, CACHE_FILE_PREFIXES, _is_mei_cache,
+    _is_our_cache_name, _validate_removable, cache_entries, cache_root,
+    can_open_file, format_size, is_expired, log_root, remove_entry,
 )
 
 
@@ -70,6 +71,38 @@ class TestCleanupHelpers(unittest.TestCase):
         self.assertEqual(format_size(0), "0 B")
         self.assertEqual(format_size(1024), "1.0 KB")
         self.assertEqual(format_size(1024 ** 2), "1.0 MB")
+
+    def test_mei_cache_strict_ownership(self):
+        with tempfile.TemporaryDirectory() as td:
+            base = os.path.join(td, "_MEI000001")
+            os.makedirs(os.path.join(base, "ffmpeg"))
+            os.makedirs(os.path.join(base, "app", "resources"))
+            open(os.path.join(base, "base_library.zip"), "wb").close()
+            open(os.path.join(base, "ffmpeg", "ffmpeg.exe"), "wb").close()
+            open(os.path.join(base, "ffmpeg", "ffprobe.exe"), "wb").close()
+            open(os.path.join(base, "app", "resources", "icon.ico"), "wb").close()
+            self.assertTrue(_is_mei_cache("_MEI000001", base))
+            # 只有 ffmpeg 而无项目图标/ffprobe 的其他 PyInstaller 软件不得误判
+            os.remove(os.path.join(base, "app", "resources", "icon.ico"))
+            self.assertFalse(_is_mei_cache("_MEI000001", base))
+            os.makedirs(os.path.join(base, "bin"), exist_ok=True)
+            open(os.path.join(base, "bin", "libmpv-2.dll"), "wb").close()
+            open(os.path.join(base, "app", "resources", "icon.ico"), "wb").close()
+            self.assertFalse(_is_mei_cache("_MEI000001", base))
+
+    def test_remove_entry_rejects_foreign_and_traversal(self):
+        foreign = CleanupEntry("cxp_cache", os.path.join(cache_root(), "cxp_cache"), True, 0)
+        with self.assertRaises(RuntimeError):
+            remove_entry(foreign)
+        traversal = CleanupEntry("x", os.path.join(cache_root(), "..", "important.txt"), False, 0)
+        with self.assertRaises(RuntimeError):
+            remove_entry(traversal)
+        outside = CleanupEntry("a.log", os.path.join(tempfile.gettempdir(), "a.log"), False, 0)
+        with self.assertRaises(RuntimeError):
+            remove_entry(outside)
+        # 真正的日志条目可通过校验（不存在时返回空串，视为已删除）
+        entry = CleanupEntry("a.log", os.path.join(log_root(), "a.log"), False, 0)
+        self.assertEqual(_validate_removable(entry), "")
 
 
 class TestUiScaleSingleEntry(unittest.TestCase):

@@ -70,6 +70,11 @@ TRANSLATIONS = {
         "不支持的更新平台": "当前平台没有可用的自动更新包，请前往 GitHub 手动下载。",
         "macOS 更新包已解压": "更新包已解压，是否关闭当前版本并打开新版本？",
         "更新包解压失败": "更新包解压失败：{error}",
+        # v1.2.0：拖放异步化、更新摘要强校验与启动失败回退
+        "拖入文件过多": "一次最多处理 {n} 个文件，其余已忽略。",
+        "拖入多个视频提示": "一次只能打开一个视频，其余 {n} 个视频已忽略。",
+        "下载缺少摘要": "官方未提供 SHA256 摘要，无法安全校验更新包，已删除。请从 GitHub Releases 手动下载。",
+        "新版启动失败": "新版已下载，但启动失败，当前版本继续保持运行。请手动打开：\n{path}",
     },
     "zh_TW": {
         "修复视频": "修復影片",
@@ -351,6 +356,11 @@ TRANSLATIONS = {
         "不支持的更新平台": "目前平台沒有可用的自動更新包，請前往 GitHub 手動下載。",
         "macOS 更新包已解压": "更新包已解壓，是否關閉目前版本並開啟新版本？",
         "更新包解压失败": "更新包解壓失敗：{error}",
+        # v1.2.0：拖放非同步化、更新摘要強校驗與啟動失敗回退
+        "拖入文件过多": "一次最多處理 {n} 個檔案，其餘已忽略。",
+        "拖入多个视频提示": "一次只能開啟一個影片，其餘 {n} 個影片已忽略。",
+        "下载缺少摘要": "官方未提供 SHA256 摘要，無法安全校驗更新包，已刪除。請從 GitHub Releases 手動下載。",
+        "新版启动失败": "新版已下載，但啟動失敗，目前版本繼續保持運行。請手動開啟：\n{path}",
     },
     "en": {
         "修复视频": "Repair video",
@@ -632,6 +642,11 @@ TRANSLATIONS = {
         "不支持的更新平台": "No automatic update package is available for this platform. Please download it manually from GitHub.",
         "macOS 更新包已解压": "The update was extracted. Close this version and open the new one now?",
         "更新包解压失败": "Failed to extract the update: {error}",
+        # v1.2.0: async drop handling, strict update digest and launch fallback
+        "拖入文件过多": "At most {n} dropped file(s) can be processed at once; the rest were ignored.",
+        "拖入多个视频提示": "Only one video can be opened at a time; {n} other video(s) were ignored.",
+        "下载缺少摘要": "The official release has no SHA256 digest, so the update cannot be verified. The file was removed. Please download it manually from GitHub Releases.",
+        "新版启动失败": "The new version was downloaded but failed to start. This version stays running. Please open it manually:\n{path}",
     },
 }
 

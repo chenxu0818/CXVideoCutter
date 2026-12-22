@@ -629,6 +629,8 @@ class MainWindow(HealthMixin, PlaybackMixin, EditorMixin, ExportMixin, SettingsM
             super().dragMoveEvent(event)
 
 
+    MAX_DROP_FILES = 64
+
     def dropEvent(self, event: QDropEvent) -> None:  # noqa: N802
         urls = event.mimeData().urls()
         if not urls:
@@ -642,8 +644,23 @@ class MainWindow(HealthMixin, PlaybackMixin, EditorMixin, ExportMixin, SettingsM
         ]
         if not paths:
             return
+        # Windows OLE 拖放：资源管理器 DoDragDrop() 会同步等待目标
+        # IDropTarget::Drop() 返回。若在此直接 open_video()（ffprobe + 模态
+        # 体检弹窗 + 全量扫描 + 关键帧扫描），拖放会话会被挂起数十秒，源文件夹
+        # 窗口在此期间完全无法操作。把实际处理推迟到下一轮事件循环，让 Drop
+        # 在毫秒级返回，文件夹立刻恢复响应。
+        QTimer.singleShot(0, lambda p=paths: self._handle_dropped_paths(p))
+
+    def _handle_dropped_paths(self, paths: List[str]) -> None:
+        """在拖放会话结束后处理拖入的文件。"""
+        if len(paths) > self.MAX_DROP_FILES:
+            show_warning(self, tr("提示"), tr("拖入文件过多").format(n=self.MAX_DROP_FILES))
+            paths = paths[:self.MAX_DROP_FILES]
         # 第一个视频作为主视频；其余音频/字幕作为外部轨道添加
         video = next((p for p in paths if p.lower().endswith(self.VIDEO_EXTENSIONS)), None)
+        extra_videos = sum(
+            1 for p in paths if p != video and p.lower().endswith(self.VIDEO_EXTENSIONS)
+        )
         if video:
             self.open_video(video)
         elif self.sources:
@@ -658,6 +675,8 @@ class MainWindow(HealthMixin, PlaybackMixin, EditorMixin, ExportMixin, SettingsM
                 self.add_external_path("audio", path)
             elif path.lower().endswith(self.SUBTITLE_EXTENSIONS):
                 self.add_external_path("subtitle", path)
+        if extra_videos:
+            show_info(self, tr("提示"), tr("拖入多个视频提示").format(n=extra_videos))
 
     # ------------------------------------------------------------------
     # 媒体打开与播放
@@ -689,6 +708,7 @@ class MainWindow(HealthMixin, PlaybackMixin, EditorMixin, ExportMixin, SettingsM
         self.menu_settings.setTitle(tr("设置(&S)"))
         self.menu_help.setTitle(tr("帮助(&H)"))
         self.act_open.setText(tr("打开视频"))
+        self.act_repair.setText(tr("修复视频"))
         self.act_audio.setText(tr("添加外部音轨"))
         self.act_sub.setText(tr("添加外部字幕"))
         self.act_quit.setText(tr("退出"))
@@ -733,9 +753,11 @@ class MainWindow(HealthMixin, PlaybackMixin, EditorMixin, ExportMixin, SettingsM
         )
         self._taskbar.reset()
         self.player.stop()
-        self._thumb_loader.stop()
-        self._preview_loader.stop()
-        self._filmstrip_loader.stop()
+        # 先停止再等待线程真正退出：只 stop() 不 wait() 会在 Qt 销毁 QThread
+        # 对象时触发 "QThread destroyed while still running" 崩溃。
+        for loader in (self._thumb_loader, self._preview_loader, self._filmstrip_loader):
+            loader.stop()
+            loader.wait(2000)
         if self._key_loader and self._key_loader.isRunning():
             self._key_loader.stop()
             self._key_loader.wait(2000)

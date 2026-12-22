@@ -6,6 +6,7 @@ import bisect
 import os
 import tempfile
 import time
+from datetime import datetime
 from fractions import Fraction
 from typing import List
 
@@ -88,9 +89,12 @@ class ExportMixin:
             show_warning(self, tr("提示"), str(exc))
             return
 
-        # 导出会覆盖已存在的文件，先明确列出并让用户确认
-        existing = [p for p in predicted_output_paths(settings, self.sources[0], self.segments)
-                    if os.path.isfile(p)]
+        # 固定本次导出的时间戳，覆盖预检与真正写入使用同一组路径，
+        # 避免预检在 :59、worker 在下一秒启动导致跨秒路径漂移（TOCTOU）。
+        stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+        existing = [p for p in predicted_output_paths(
+            settings, self.sources[0], self.segments, stamp=stamp)
+            if os.path.isfile(p)]
         if existing and not ask_yes_no(
             self,
             tr("输出文件已存在询问").format(names="\n".join(existing)),
@@ -108,6 +112,7 @@ class ExportMixin:
         self._worker = ExportWorker(
             settings, list(self.sources), list(self.segments), list(self.chapters),
             list(self.keyframes) if self._keyframes_ready else [], self,
+            stamp=stamp,
         )
         self._worker.progress.connect(self._on_export_progress)
         self._worker.succeeded.connect(self._on_export_done)

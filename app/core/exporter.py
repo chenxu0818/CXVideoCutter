@@ -238,10 +238,15 @@ def segment_output_name(out_stem: str, index: int, ext: str) -> str:
 
 
 def predicted_output_paths(
-    settings: ExportSettings, main: MediaSource, segments: List[Segment]
+    settings: ExportSettings, main: MediaSource, segments: List[Segment],
+    stamp: str | None = None,
 ) -> List[str]:
-    """预测本次导出将写入的所有最终文件路径（用于覆盖前确认）。"""
-    out_dir, out_stem, ext = output_target(settings, main)
+    """预测本次导出将写入的所有最终文件路径（用于覆盖前确认）。
+
+    stamp 必须与真正传给 ExportWorker 的时间戳一致，否则预检在 :59、worker
+    在下一秒启动时预检路径与实际写入路径不同，覆盖确认形同虚设。
+    """
+    out_dir, out_stem, ext = output_target(settings, main, stamp)
     if settings.mode == "merge":
         return [os.path.join(out_dir, f"{out_stem}.{ext}")]
     return [os.path.join(out_dir, segment_output_name(out_stem, i + 1, ext))
@@ -290,15 +295,27 @@ def _align_segment(seg: Segment, keyframes: List[float]) -> Segment:
     return Segment(start=start, end=end, id=seg.id)
 
 
-def remap_chapters(chapters: List[Chapter], segments: List[Segment]) -> List[Chapter]:
-    """把原始时间轴上的章节映射到“合并后”的时间轴。"""
+def remap_chapters(
+    chapters: List[Chapter],
+    segments: List[Segment],
+    durations: List[float] | None = None,
+) -> List[Chapter]:
+    """把原始时间轴上的章节映射到“合并后”的时间轴。
+
+    durations 为每段实际写入的时长（探测得到/扣除尾部悬空 B 帧后）；
+    无损合并时片段边界会吸附到最近关键帧、尾部还会多扣一帧，直接用
+    segment.duration 累加会让章节结束时间与重映射整体偏移。
+    """
     result: List[Chapter] = []
     elapsed = 0.0
-    for seg in segments:
+    for idx, seg in enumerate(segments):
         for ch in chapters:
             if seg.start <= ch.time < seg.end:
                 result.append(Chapter(elapsed + (ch.time - seg.start), ch.title))
-        elapsed += seg.duration
+        if durations is not None and idx < len(durations) and durations[idx] > 0:
+            elapsed += durations[idx]
+        else:
+            elapsed += seg.duration
     result.sort(key=lambda c: c.time)
     return result
 
@@ -357,6 +374,7 @@ class ExportWorker(QThread):
         chapters: List[Chapter],
         keyframes: List[float] | None = None,
         parent=None,
+        stamp: str | None = None,
     ):
         super().__init__(parent)
         self.settings = settings
@@ -365,6 +383,8 @@ class ExportWorker(QThread):
         self.chapters = chapters
         self.keyframes = list(keyframes or [])
         self.cancel_event = threading.Event()
+        # 由 UI 覆盖预检时固定并传入，保证预检路径与实际写入路径完全一致
+        self.stamp = stamp
 
     def cancel(self) -> None:
         self.cancel_event.set()
@@ -431,8 +451,8 @@ class ExportWorker(QThread):
             outputs: List[str] = []
             concat_lines: List[str] = []
 
-            # 每次导出使用独立时间戳，避免重复导出时覆盖同名文件
-            stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+            # 优先使用 UI 覆盖预检时固定的时间戳，避免跨秒导致预检路径与实际写入路径不一致
+            stamp = self.stamp or datetime.now().strftime("%Y%m%d_%H%M%S")
             out_dir, out_stem, _ = output_target(self.settings, main, stamp)
             log_info(f"导出时间戳={stamp}")
             if out_dir:
@@ -525,6 +545,7 @@ class ExportWorker(QThread):
                     raise first_error
                 raise RuntimeError(str(first_error))
 
+            actual_durations: List[float] = []
             for out_path, err, actual in (r for r in segment_results if r is not None):
                 if err == CANCEL_OK or err.startswith(CANCEL_FAIL_PREFIX):
                     cancel_err = err
@@ -534,6 +555,7 @@ class ExportWorker(QThread):
                 if actual > 0:
                     line += f"duration {actual:.6f}\n"
                 concat_lines.append(line)
+                actual_durations.append(actual)
             if cancel_err:
                 if self._handle_cancel_result(cancel_err):
                     return
@@ -555,8 +577,16 @@ class ExportWorker(QThread):
                         "-i", list_path]
 
                 chapter_file = os.path.join(temp_dir, "chapters_merge.ffmeta")
-                total_duration = sum(s.duration for s in segment_list)
-                mapped = remap_chapters(self.chapters, segment_list)
+                # 章节时间轴必须以各段实际写入的时长为基准（关键帧对齐 + 尾部
+                # 多扣一帧后的真实时长），否则合并输出的章节会整体偏移。
+                trim = _copy_trailing_trim(main) if height <= 0 else 0.0
+                effective_durations = [
+                    (actual_durations[i] if i < len(actual_durations) and actual_durations[i] > 0
+                     else max(0.01, seg.duration - trim))
+                    for i, seg in enumerate(segment_list)
+                ]
+                total_duration = sum(effective_durations)
+                mapped = remap_chapters(self.chapters, segment_list, effective_durations)
                 has_chapters = write_ffmetadata(chapter_file, mapped, 0.0, total_duration)
                 if has_chapters:
                     cmd += ["-i", chapter_file]  # concat 输入为 0，元数据输入为 1
