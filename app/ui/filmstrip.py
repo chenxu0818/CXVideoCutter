@@ -18,6 +18,7 @@ from PySide6.QtWidgets import (
     QApplication, QFrame, QHBoxLayout, QLabel, QSizePolicy, QVBoxLayout, QWidget,
 )
 
+from ..core.cleanup import cache_subdir
 from ..core.ui_scale import ui_px
 from ..core.ffmpeg import (
     extract_frame, extract_frame_window, extract_frames_at,
@@ -25,8 +26,8 @@ from ..core.ffmpeg import (
 )
 
 
-CACHE_DIR = os.path.join(tempfile.gettempdir(), "cxvc-filmstrip")
-CACHE_IMAGES = os.path.join(CACHE_DIR, "images")
+CACHE_DIR = cache_subdir("frames")
+CACHE_IMAGES = os.path.join(CACHE_DIR, "strip")
 MIN_CELL_WIDTH = 108   # 单个帧位的最小宽度
 MAX_CELLS = 21         # 上限，避免一次抽取过多帧拖慢界面
 MAX_CACHE = 320        # 缓存帧数，逐帧来回移动时几乎不用重新解码

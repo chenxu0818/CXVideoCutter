@@ -6,6 +6,7 @@ import os
 import tempfile
 from pathlib import Path
 
+from .cleanup import cache_subdir
 from .ui_scale import scale_stylesheet
 
 THEMES = {
@@ -172,7 +173,7 @@ def _starfield_image() -> str:
         painter.setBrush(QColor(255, 255, 255, 205))
         painter.drawEllipse(x - 1, y - 1, 2, 2)
     painter.end()
-    path = os.path.join(tempfile.gettempdir(), "cxvc_starfield.png")
+    path = os.path.join(cache_subdir("theme"), "cxvc_starfield.png")
     image.save(path)
     _STARFIELD_PATH = path
     return path
@@ -214,7 +215,7 @@ def _indicator_image(kind: str, color: str) -> str:
         painter.drawLine(7, 17, 13, 23)
         painter.drawLine(13, 23, 25, 10)
     painter.end()
-    path = os.path.join(tempfile.gettempdir(), f"cxvc_indicator_{kind}_{color.lstrip('#')}.png")
+    path = os.path.join(cache_subdir("theme"), f"cxvc_indicator_{kind}_{color.lstrip('#')}.png")
     image.save(path)
     _CHECK_PATHS[cache_key] = path
     return path

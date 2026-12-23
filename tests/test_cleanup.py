@@ -1,4 +1,4 @@
-"""缓存/日志清理与统一缩放/缓存规则回归测试。"""
+"""缓存/日志清理与统一缩放/缓存规则回归测试（v1.2.2 专属目录隔离）。"""
 
 from __future__ import annotations
 
@@ -7,6 +7,7 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest import mock
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if ROOT not in sys.path:
@@ -14,22 +15,30 @@ if ROOT not in sys.path:
 
 from app.core import cache_cleanup, cleanup, ui_scale  # noqa: E402
 from app.core.cleanup import (  # noqa: E402
-    CleanupEntry, CACHE_DIR_NAMES, CACHE_FILE_PREFIXES, _is_mei_cache,
-    _is_our_cache_name, _validate_removable, cache_entries, cache_root,
-    can_open_file, format_size, is_expired, log_root, remove_entry,
+    APP_TEMP_DIRNAME, CACHE_DIR_NAMES, CleanupEntry, _is_mei_cache,
+    _is_our_cache_name, _validate_removable, app_temp_root, cache_entries,
+    cache_root, cache_subdir, can_open_file, cleanup_legacy_temp_cache,
+    format_size, is_expired, legacy_cache_entries, log_root, remove_entry,
 )
 
 
 class TestSingleSourceRules(unittest.TestCase):
     def test_auto_cleanup_reuses_manual_cleanup_constants(self):
         self.assertIs(cache_cleanup.CACHE_DIR_NAMES, CACHE_DIR_NAMES)
-        self.assertIs(cache_cleanup.CACHE_FILE_PREFIXES, CACHE_FILE_PREFIXES)
         self.assertIs(cache_cleanup.is_expired, is_expired)
+
+    def test_dedicated_cache_root_layout(self):
+        self.assertEqual(os.path.basename(app_temp_root()), APP_TEMP_DIRNAME)
+        self.assertEqual(os.path.basename(cache_root()), "cache")
+        self.assertEqual(os.path.dirname(cache_root()), app_temp_root())
+        self.assertEqual(CACHE_DIR_NAMES, ("frames", "keyframes", "detect", "theme", "tmp"))
 
     def test_cache_name_isolation(self):
         self.assertTrue(_is_our_cache_name("cxvc-keyframes"))
         self.assertTrue(_is_our_cache_name("cxvc_preview_frame_1.png"))
         self.assertTrue(_is_our_cache_name("cx-video-cutter-thumbs"))
+        # 专属根目录本身不算旧残留
+        self.assertFalse(_is_our_cache_name(APP_TEMP_DIRNAME))
         # CXPurePlayer 的缓存绝不误列
         self.assertFalse(_is_our_cache_name("cxp_cache"))
         self.assertFalse(_is_our_cache_name("cx_cache"))
@@ -49,10 +58,33 @@ class TestSingleSourceRules(unittest.TestCase):
 
 
 class TestCleanupHelpers(unittest.TestCase):
+    def test_cache_subdir_creates_and_rejects_unknown(self):
+        with tempfile.TemporaryDirectory() as td:
+            with mock.patch.object(cleanup.tempfile, "gettempdir", return_value=td):
+                frames = cache_subdir("frames")
+                self.assertTrue(os.path.isdir(frames))
+                self.assertEqual(os.path.dirname(frames), cache_root())
+                with self.assertRaises(ValueError):
+                    cache_subdir("foreign")
+
+    def test_cache_entries_only_lists_dedicated_subdirs(self):
+        with tempfile.TemporaryDirectory() as td:
+            with mock.patch.object(cleanup.tempfile, "gettempdir", return_value=td):
+                for name in CACHE_DIR_NAMES:
+                    os.makedirs(os.path.join(cache_root(), name))
+                # 专属根下即使出现 _MEI，也不得出现在清理列表
+                mei = os.path.join(app_temp_root(), "_MEI123456")
+                os.makedirs(mei)
+                entries = cache_entries()
+                self.assertEqual({e.name for e in entries}, set(CACHE_DIR_NAMES))
+                self.assertTrue(all(e.is_dir for e in entries))
+                self.assertTrue(all(os.path.dirname(e.path) == cache_root() for e in entries))
+                self.assertTrue(os.path.isdir(mei))
+
     def test_cache_entries_no_cxpureplayer(self):
         entries = cache_entries()
         bad = [e.name for e in entries
-               if e.name.startswith(("cxp_", "cx_"))]
+               if e.name.startswith(("cxp_", "cx_", "_MEI"))]
         self.assertEqual(bad, [])
 
     def test_can_open_file(self):
@@ -61,7 +93,7 @@ class TestCleanupHelpers(unittest.TestCase):
             png = CleanupEntry("a.png", os.path.join(td, "a.png"), False, 100)
             big = CleanupEntry("big.log", os.path.join(td, "big.log"), False,
                                cleanup.OPEN_FILE_LIMIT + 1)
-            folder = CleanupEntry("cxvc-keyframes", td, True, 100)
+            folder = CleanupEntry("frames", td, True, 100)
             self.assertTrue(can_open_file(log))
             self.assertFalse(can_open_file(png))
             self.assertFalse(can_open_file(big))
@@ -91,18 +123,78 @@ class TestCleanupHelpers(unittest.TestCase):
             self.assertFalse(_is_mei_cache("_MEI000001", base))
 
     def test_remove_entry_rejects_foreign_and_traversal(self):
-        foreign = CleanupEntry("cxp_cache", os.path.join(cache_root(), "cxp_cache"), True, 0)
-        with self.assertRaises(RuntimeError):
-            remove_entry(foreign)
-        traversal = CleanupEntry("x", os.path.join(cache_root(), "..", "important.txt"), False, 0)
-        with self.assertRaises(RuntimeError):
-            remove_entry(traversal)
-        outside = CleanupEntry("a.log", os.path.join(tempfile.gettempdir(), "a.log"), False, 0)
-        with self.assertRaises(RuntimeError):
-            remove_entry(outside)
-        # 真正的日志条目可通过校验（不存在时返回空串，视为已删除）
-        entry = CleanupEntry("a.log", os.path.join(log_root(), "a.log"), False, 0)
-        self.assertEqual(_validate_removable(entry), "")
+        with tempfile.TemporaryDirectory() as td:
+            with mock.patch.object(cleanup.tempfile, "gettempdir", return_value=td):
+                foreign = CleanupEntry("cxp_cache", os.path.join(td, "cxp_cache"), True, 0)
+                with self.assertRaises(RuntimeError):
+                    remove_entry(foreign)
+                traversal = CleanupEntry("x", os.path.join(cache_root(), "..", "important.txt"), False, 0)
+                with self.assertRaises(RuntimeError):
+                    remove_entry(traversal)
+                outside = CleanupEntry("a.log", os.path.join(td, "a.log"), False, 0)
+                with self.assertRaises(RuntimeError):
+                    remove_entry(outside)
+                # 界面手动清理一律不允许删 TEMP 根的 _MEI
+                mei = CleanupEntry("_MEI000001", os.path.join(td, "_MEI000001"), True, 0)
+                with self.assertRaises(RuntimeError):
+                    remove_entry(mei)
+                # 真正的日志条目可通过校验（不存在时返回空串，视为已删除）
+                entry = CleanupEntry("a.log", os.path.join(log_root(), "a.log"), False, 0)
+                self.assertEqual(_validate_removable(entry), "")
+
+    def test_legacy_cleanup_only_touches_ours_and_old_mei(self):
+        with tempfile.TemporaryDirectory() as td:
+            with mock.patch.object(cleanup.tempfile, "gettempdir", return_value=td):
+                old_cache = os.path.join(td, "cxvc-filmstrip")
+                foreign = os.path.join(td, "cxp_cache")
+                mei_old = os.path.join(td, "_MEI000001")
+                mei_fresh = os.path.join(td, "_MEI000002")
+                for p in (old_cache, foreign, mei_old, mei_fresh):
+                    os.makedirs(p)
+                for rel in ("base_library.zip", "ffmpeg/ffmpeg.exe", "ffmpeg/ffprobe.exe",
+                            "app/resources/icon.ico"):
+                    for p in (mei_old, mei_fresh):
+                        fp = os.path.join(p, rel)
+                        os.makedirs(os.path.dirname(fp), exist_ok=True)
+                        open(fp, "wb").close()
+                now = time.time()
+                os.utime(mei_old, (now - 7200, now - 7200))
+                os.utime(mei_fresh, (now, now))
+                names = {e.name for e in legacy_cache_entries()}
+                self.assertEqual(names, {"cxvc-filmstrip", "_MEI000001", "_MEI000002"})
+                removed = cleanup_legacy_temp_cache()
+                self.assertEqual(removed, 2)
+                self.assertFalse(os.path.exists(old_cache))
+                self.assertFalse(os.path.exists(mei_old))
+                self.assertTrue(os.path.exists(mei_fresh))
+                self.assertTrue(os.path.exists(foreign))
+                # 过渡清理不会凭空创建专属根（由 _MEI 或首次写缓存时创建）
+                self.assertFalse(os.path.exists(app_temp_root()))
+
+    def test_orphan_mei_in_dedicated_root_cleanup(self):
+        with tempfile.TemporaryDirectory() as td:
+            with mock.patch.object(cleanup.tempfile, "gettempdir", return_value=td):
+                app_root_dir = app_temp_root()
+                cache_dir = os.path.join(app_root_dir, "cache")
+                os.makedirs(os.path.join(cache_dir, "frames"))
+                orphan = os.path.join(app_root_dir, "_MEI000003")
+                current = os.path.join(app_root_dir, "_MEI000004")
+                for p in (orphan, current):
+                    for rel in ("base_library.zip", "ffmpeg/ffmpeg.exe", "ffmpeg/ffprobe.exe",
+                                "app/resources/icon.ico"):
+                        fp = os.path.join(p, rel)
+                        os.makedirs(os.path.dirname(fp), exist_ok=True)
+                        open(fp, "wb").close()
+                old = time.time() - 7200
+                os.utime(orphan, (old, old))
+                os.utime(current, (old, old))
+                with mock.patch.object(cleanup.sys, "_MEIPASS", current, create=True):
+                    self.assertEqual({e.name for e in cleanup.orphan_mei_entries()},
+                                     {"_MEI000003"})
+                    self.assertEqual(cleanup_legacy_temp_cache(), 1)
+                self.assertFalse(os.path.exists(orphan))
+                self.assertTrue(os.path.exists(current))
+                self.assertTrue(os.path.isdir(os.path.join(cache_dir, "frames")))
 
 
 class TestUiScaleSingleEntry(unittest.TestCase):

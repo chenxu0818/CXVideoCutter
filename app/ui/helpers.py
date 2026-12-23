@@ -12,6 +12,7 @@ from PySide6.QtCore import QMutex, QMutexLocker, Qt, QThread, Signal
 from PySide6.QtGui import QColor, QPainter, QPixmap
 from PySide6.QtWidgets import QLineEdit, QSizePolicy, QWidget
 
+from ..core.cleanup import cache_subdir
 from ..core.ui_scale import ui_px
 from ..core.ffmpeg import extract_frame, format_time, get_keyframes, parse_time
 
@@ -103,6 +104,10 @@ class PreviewFrameLoader(QThread):
                 self.msleep(15)
                 continue
             rid, video_path, t, out = item
+            try:
+                os.makedirs(os.path.dirname(out), exist_ok=True)
+            except OSError:
+                pass
             extract_frame(video_path, t, out, 0, proc_box=self._proc_box)
             if os.path.isfile(out):
                 self.frame_ready.emit(rid, out)
@@ -182,8 +187,7 @@ class ThumbnailLoader(QThread):
         self._proc_box: list = []
 
     def add(self, seg_id: int, video_path: str, time: float, width: int = 320) -> str:
-        cache_dir = os.path.join(tempfile.gettempdir(), "cx-video-cutter-thumbs")
-        os.makedirs(cache_dir, exist_ok=True)
+        cache_dir = cache_subdir("frames")
         # 缓存键包含视频路径哈希：切换视频后 _next_segment_id 归零，
         # 仅按 seg_id+time 命名会让旧视频的异步缩略图回填到新视频。
         digest = hashlib.sha256(video_path.encode("utf-8", "replace")).hexdigest()[:10]

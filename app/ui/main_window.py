@@ -19,6 +19,7 @@ from PySide6.QtWidgets import (
     QStackedWidget, QToolBar, QVBoxLayout, QWidget,
 )
 
+from ..core.cleanup import cache_subdir
 from ..core.exporter import ExportWorker, predicted_output_paths
 from ..core.ffmpeg import format_time, probe_media, probe_version
 from ..core.i18n import set_language, tr
@@ -86,7 +87,7 @@ class MainWindow(HealthMixin, PlaybackMixin, EditorMixin, ExportMixin, SettingsM
         self._updating_slider = False
         self._timeline_collapsed = False
         self._step_labels: List[QLabel] = []
-        self._preview_path = os.path.join(tempfile.gettempdir(), "cxvc_preview_frame.jpg")
+        self._preview_path = os.path.join(cache_subdir("frames"), "cxvc_preview_frame.jpg")
         self._preview_time = -1.0
         self._preview_applied_id = 0
         self._video_page_ready = False

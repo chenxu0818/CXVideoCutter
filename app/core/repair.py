@@ -28,6 +28,7 @@ import tempfile
 from dataclasses import asdict, dataclass, field
 from typing import Callable, List, Optional, Tuple
 
+from .cleanup import cache_root, cache_subdir
 from .ffmpeg import FFPROBE, NO_WINDOW, _ffprobe_version
 from .i18n import tr
 
@@ -37,7 +38,7 @@ NONMONO_THRESHOLD = 4500   # 倒退超过 50ms 视为非单调
 TS_PACKET_SIZE = 188
 
 # 体检结果缓存：与关键帧缓存同键（路径+大小+mtime），换 ffprobe 后失效
-_DETECT_CACHE_DIR = os.path.join(tempfile.gettempdir(), "cxvc-detect")
+_DETECT_CACHE_DIR = os.path.join(cache_root(), "detect")
 _DETECT_CACHE_VERSION = 1
 
 
@@ -127,7 +128,7 @@ def _load_detect_cache(path: str) -> Optional[DetectResult]:
 
 def _save_detect_cache(path: str, result: DetectResult) -> None:
     try:
-        os.makedirs(_DETECT_CACHE_DIR, exist_ok=True)
+        os.makedirs(cache_subdir("detect"), exist_ok=True)
         cache_file = _detect_cache_path(path)
         tmp = cache_file + f".{os.getpid()}.tmp"
         with open(tmp, "w", encoding="utf-8") as fh:

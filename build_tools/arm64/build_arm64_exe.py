@@ -142,13 +142,13 @@ exe = EXE(
     a.binaries,
     a.datas,
     [],
-    name='CXVideoCutter-v1.2.1-win-arm64',
+    name='CXVideoCutter-v1.2.2-win-arm64',
     debug=False,
     bootloader_ignore_signals=False,
     strip=False,
     upx=False,
     upx_exclude=[],
-    runtime_tmpdir=None,
+    runtime_tmpdir=r"%TEMP%\cx-video-cutter",
     console=False,
     disable_windowed_traceback=False,
     argv_emulation=False,
@@ -212,7 +212,7 @@ def main() -> None:
     ]
     print("run:", " ".join(cmd))
     subprocess.run(cmd, cwd=str(ROOT), check=True)
-    output = DIST / "CXVideoCutter-v1.2.1-win-arm64.exe"
+    output = DIST / "CXVideoCutter-v1.2.2-win-arm64.exe"
     validate_exe(output)
     print("output:", output)
 

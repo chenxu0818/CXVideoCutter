@@ -17,6 +17,7 @@ from typing import Callable, List, Optional
 
 from PySide6.QtCore import QThread, Signal
 
+from .cleanup import cache_subdir
 from .ffmpeg import (
     FFMPEG, format_time, get_keyframes, probe_duration, probe_video_duration,
     probe_video_span,
@@ -441,7 +442,7 @@ class ExportWorker(QThread):
             log_info(f"主视频={main.path} 时长={main.duration:.3f}s 扩展名={ext} "
                      f"重编码高度={height} 启用轨道数={len(enabled)}")
 
-            temp_dir = tempfile.mkdtemp(prefix="cxvc_")
+            temp_dir = tempfile.mkdtemp(prefix="export_", dir=cache_subdir("tmp"))
             merge = self.settings.mode == "merge"
 
             # 无损合并：-c copy 只能从关键帧开始复制，片段边界落在 GOP 中间

@@ -13,6 +13,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from typing import List, Optional, Tuple
 
+from .cleanup import cache_root, cache_subdir
 from .i18n import tr
 from .models import MediaSource, StreamInfo
 
@@ -418,7 +419,7 @@ def probe_stream_start_time(path: str) -> float:
     return 0.0
 
 
-_KEYFRAME_CACHE_DIR = os.path.join(tempfile.gettempdir(), "cxvc-keyframes")
+_KEYFRAME_CACHE_DIR = os.path.join(cache_root(), "keyframes")
 _KEYFRAME_CACHE_VERSION = 3  # v3：缓存元数据加入 ffprobe 版本，换工具后自动失效
 
 _ffprobe_version_cache: Optional[str] = None
@@ -478,7 +479,7 @@ def _load_keyframe_cache(path: str) -> Optional[List[float]]:
 def _save_keyframe_cache(path: str, times: List[float]) -> None:
     """写入完整关键帧缓存（原子替换，避免半成品）。"""
     try:
-        os.makedirs(_KEYFRAME_CACHE_DIR, exist_ok=True)
+        os.makedirs(cache_subdir("keyframes"), exist_ok=True)
         cache_file = _keyframe_cache_path(path)
         tmp = cache_file + f".{os.getpid()}.tmp"
         with open(tmp, "w", encoding="utf-8") as fh:

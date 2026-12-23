@@ -36,6 +36,7 @@ _enable_dpi_awareness()
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
 from app.core.cache_cleanup import cleanup_stale_cache  # noqa: E402
+from app.core.cleanup import cleanup_legacy_temp_cache  # noqa: E402
 from app.core.logger import cleanup_old_logs, log_info  # noqa: E402
 from app.core.settings import AppSettings  # noqa: E402
 from app.core.theme import apply_theme  # noqa: E402
@@ -61,6 +62,10 @@ def main() -> None:
     removed = cleanup_stale_cache(7)
     if removed:
         log_info(f"启动清理过期缓存 {removed} 个")
+    # v1.2.2 一次性清理旧版散落在 TEMP 根的缓存与历史 _MEI 残留
+    removed = cleanup_legacy_temp_cache()
+    if removed:
+        log_info(f"启动清理旧版残留缓存 {removed} 项")
     ui_metrics = init_metrics(settings)
     apply_theme(app, settings.theme(), ui_metrics)
     ui_metrics.apply_font(app)
