@@ -14,8 +14,8 @@ if ROOT not in sys.path:
 
 from app.core.exporter import (  # noqa: E402
     ExportWorker, _align_segment, _concat_line, _copy_trailing_trim,
-    _nearest_keyframe, _target_ext_value, export_workers, output_target,
-    predicted_output_paths, remap_chapters, segment_output_name,
+    _nearest_keyframe, _target_ext_value, export_workers, inputs_overlap_outputs,
+    output_target, predicted_output_paths, remap_chapters, segment_output_name,
     write_ffmetadata,
 )
 from app.core.ffmpeg import FFMPEG  # noqa: E402
@@ -232,6 +232,25 @@ class TestV120Fixes(unittest.TestCase):
         mapped = remap_chapters(chapters, segments, [7.5, 12.25])
         self.assertEqual([(round(c.time, 3), c.title) for c in mapped],
                          [(5.0, "A"), (12.5, "C")])
+
+
+class TestV121Fixes(unittest.TestCase):
+    def test_inputs_overlap_outputs(self):
+        set_language("zh_CN")
+        with tempfile.TemporaryDirectory() as td:
+            src = os.path.join(td, "movie.ts")
+            open(src, "wb").close()
+            main = _source(src)
+            self.assertTrue(inputs_overlap_outputs([src], [main]))
+            self.assertFalse(inputs_overlap_outputs([src + "_片段01.ts"], [main]))
+            # 路径字符串不同但指向同一文件（硬链接）也应检出
+            alias = os.path.join(td, "alias.ts")
+            try:
+                os.link(src, alias)
+            except OSError:
+                pass
+            else:
+                self.assertTrue(inputs_overlap_outputs([alias], [main]))
 
 
 if __name__ == "__main__":

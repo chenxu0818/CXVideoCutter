@@ -15,7 +15,7 @@ from app.core import repair  # noqa: E402
 from app.core.repair import (  # noqa: E402
     DetectResult, Issue, _load_detect_cache, _parse_packet, _pcr_position,
     _read_ts_field, _save_detect_cache, _write_pcr, _write_ts_field,
-    cached_detect_result, detect_issues, repair_video,
+    available_output, cached_detect_result, detect_issues, repair_video,
 )
 
 TS_PACKET_SIZE = 188
@@ -186,6 +186,20 @@ class TestDetectCache(unittest.TestCase):
             self.assertEqual(progress, [100])
             self.assertEqual(cached.path, src)
             self.assertEqual(cached.issues, result.issues)
+
+
+class TestAvailableOutput(unittest.TestCase):
+    def test_avoids_overwriting_existing_repair(self):
+        with tempfile.TemporaryDirectory() as td:
+            src = os.path.join(td, "rec.ts")
+            open(src, "wb").close()
+            first = available_output(src)
+            self.assertEqual(first, os.path.join(td, "rec_已修复.ts"))
+            open(first, "wb").close()
+            second = available_output(src)
+            self.assertEqual(second, os.path.join(td, "rec_已修复_2.ts"))
+            open(second, "wb").close()
+            self.assertEqual(available_output(src), os.path.join(td, "rec_已修复_3.ts"))
 
 
 if __name__ == "__main__":

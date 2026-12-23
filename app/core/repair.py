@@ -385,8 +385,9 @@ def _detect_issues_uncached(
     if result.nonmono_count:
         result.issues.append(Issue(
             "nonmono", tr("时间戳非单调"),
-            tr("检测到 {n} 处 DTS 倒退，可能导致解码器报错或播放卡顿。")
-            .format(n=result.nonmono_count), True, "warn"))
+            tr("检测到 {n} 处 DTS 倒退，可能导致解码器报错或播放卡顿；"
+               "无损修复只压缩空洞与归零起点，不会重排乱序包，若播放正常可忽略。")
+            .format(n=result.nonmono_count), False, "warn"))
 
     if result.sync_errors or result.tei_errors or result.cc_jumps:
         result.issues.append(Issue(
@@ -451,6 +452,25 @@ def suggested_output(path: str) -> str:
     return base + "_已修复" + (ext or ".ts")
 
 
+def available_output(path: str) -> str:
+    """生成不覆盖任何已有文件的修复输出路径。
+
+    默认 <原名>_已修复.ts 已存在时依次尝试 _已修复_2、_已修复_3 …，
+    避免静默覆盖上一次修复的结果。
+    """
+    base, ext = os.path.splitext(path)
+    ext = ext or ".ts"
+    candidate = base + "_已修复" + ext
+    if not os.path.exists(candidate):
+        return candidate
+    index = 2
+    while True:
+        candidate = f"{base}_已修复_{index}{ext}"
+        if not os.path.exists(candidate):
+            return candidate
+        index += 1
+
+
 def repair_video(
     path: str,
     result: DetectResult,
@@ -463,9 +483,13 @@ def repair_video(
     只改 PES 头的 PTS/DTS 与 adaptation field 的 PCR，其余字节原样复制，
     因此视频/音频码流完全不变（仍然是无损文件）。
     """
-    if not result.is_ts or not result.has_fixable:
+    if not result.is_ts or not result.has_fixable or not (
+        result.gaps or (result.min_tick or 0) > TICK_RATE * 0.3
+    ):
         raise RuntimeError(tr("该文件没有可无损修复的问题"))
     output = output_path or suggested_output(path)
+    if os.path.normcase(os.path.abspath(output)) == os.path.normcase(os.path.abspath(path)):
+        raise RuntimeError(tr("输出与输入相同"))
     total_bytes = os.path.getsize(path)
     total_packets = max(1, total_bytes // TS_PACKET_SIZE)
 

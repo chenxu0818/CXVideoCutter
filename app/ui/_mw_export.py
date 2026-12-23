@@ -20,7 +20,7 @@ from PySide6.QtWidgets import (
     QStackedWidget, QToolBar, QVBoxLayout, QWidget,
 )
 
-from ..core.exporter import ExportWorker, predicted_output_paths
+from ..core.exporter import ExportWorker, inputs_overlap_outputs, predicted_output_paths
 from ..core.ffmpeg import format_time, probe_media, probe_version
 from ..core.i18n import set_language, tr
 from ..core.logger import cleanup_old_logs, log_error, log_info
@@ -92,9 +92,12 @@ class ExportMixin:
         # 固定本次导出的时间戳，覆盖预检与真正写入使用同一组路径，
         # 避免预检在 :59、worker 在下一秒启动导致跨秒路径漂移（TOCTOU）。
         stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-        existing = [p for p in predicted_output_paths(
+        planned = predicted_output_paths(
             settings, self.sources[0], self.segments, stamp=stamp)
-            if os.path.isfile(p)]
+        if inputs_overlap_outputs(planned, self.sources):
+            show_warning(self, tr("提示"), tr("输出与输入相同"))
+            return
+        existing = [p for p in planned if os.path.isfile(p)]
         if existing and not ask_yes_no(
             self,
             tr("输出文件已存在询问").format(names="\n".join(existing)),

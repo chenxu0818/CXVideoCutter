@@ -135,7 +135,10 @@ class EditorMixin:
         self.seek(max(0.0, t))
 
 
-    def _on_thumb_ready(self, seg_id: int, path: str) -> None:
+    def _on_thumb_ready(self, seg_id: int, path: str, video_path: str = "") -> None:
+        # 切换视频后旧视频的异步缩略图可能才回填，按来源路径过滤避免串图
+        if video_path and (not self.sources or self.sources[0].path != video_path):
+            return
         seg = next((s for s in self.segments if s.id == seg_id), None)
         if seg:
             seg.thumbnail = path

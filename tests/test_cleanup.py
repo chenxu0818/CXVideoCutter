@@ -123,5 +123,20 @@ class TestUiScaleSingleEntry(unittest.TestCase):
         self.assertEqual(ui_scale.scale_stylesheet("width: 10px;"), "width: 12px;")
 
 
+class TestMeiCacheCrossPlatform(unittest.TestCase):
+    def test_macos_style_mei_recognized(self):
+        with tempfile.TemporaryDirectory() as td:
+            base = os.path.join(td, "_MEI123456")
+            os.makedirs(os.path.join(base, "ffmpeg"))
+            os.makedirs(os.path.join(base, "app", "resources"))
+            for rel in ("base_library.zip", "ffmpeg/ffmpeg", "ffmpeg/ffprobe",
+                        "app/resources/icon.icns"):
+                open(os.path.join(base, rel), "wb").close()
+            self.assertTrue(_is_mei_cache("_MEI123456", base))
+            # 缺 ffprobe 时拒绝（避免误列其他 PyInstaller 软件）
+            os.remove(os.path.join(base, "ffmpeg", "ffprobe"))
+            self.assertFalse(_is_mei_cache("_MEI123456", base))
+
+
 if __name__ == "__main__":
     unittest.main()

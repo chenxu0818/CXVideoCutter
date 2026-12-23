@@ -94,15 +94,16 @@ class UpdateDialog(QDialog):
         if version == self.app_settings.skipped_update():
             self.status.setText(tr("已跳过此版本") + f"：{version}")
             return
+        # 先确认当前平台有可用资产，再弹下载询问，避免 Intel Mac 先被问一遍再报不支持
+        if not url or not asset_name:
+            show_warning(self, tr("更新"), tr("不支持的更新平台"))
+            return
         choice = ask_download_or_skip(self, version)
         if choice == "skip":
             self.app_settings.set_skipped_update(version)
             self.status.setText(tr("已跳过此版本") + f"：{version}")
             return
         if choice != "download":
-            return
-        if not url or not asset_name:
-            show_warning(self, tr("更新"), tr("不支持的更新平台"))
             return
 
         target = os.path.join(download_dir(), asset_name)

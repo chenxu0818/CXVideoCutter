@@ -8,10 +8,10 @@
 
 缓存 = 系统临时目录下本项目的残留文件/目录（``cxvc*`` 与 ``cx-video-cutter-*``：
 关键帧、体检结果、帧预览条、缩略图、预览帧、主题 PNG），以及 PyInstaller
-onefile **历史版本**残留的 ``_MEI*`` 解压目录（以目录内 ``ffmpeg/ffmpeg.exe`` /
-``ffmpeg/ffmpeg`` 判定为本项目、排除含 libmpv 的 CXPurePlayer；**只排除当前
-正在运行的 sys._MEIPASS 自身版本**）。CXPurePlayer 的 ``cxp_*`` / ``cx_*``
-一律排除，避免误列误删（项目隔离硬规则）。
+onefile **历史版本**残留的 ``_MEI*`` 解压目录（以目录内 ffmpeg/ffprobe 与本项目
+图标资源共同判定归属，兼容 Windows/macOS 二进制命名，排除含 libmpv 的
+CXPurePlayer；**只排除当前正在运行的 sys._MEIPASS 自身版本**）。CXPurePlayer
+的 ``cxp_*`` / ``cx_*`` 一律排除，避免误列误删（项目隔离硬规则）。
 日志 = ``<app_root>/log`` 下的 ``*.log`` 文件。
 """
 from __future__ import annotations
@@ -134,8 +134,9 @@ def _is_mei_cache(name: str, path: str) -> bool:
     归属判定必须严格（不能只凭 ffmpeg/ffmpeg.exe 一个条件，避免误列其他
     PyInstaller 软件）：同时要求
     - ``base_library.zip``（PyInstaller 解包标记）；
-    - ``ffmpeg/ffmpeg.exe`` + ``ffmpeg/ffprobe.exe``（本项目 spec 的 datas）；
-    - ``app/resources/icon.ico``（本项目独有图标资源）；
+    - ``ffmpeg/ffmpeg[.exe]`` + ``ffmpeg/ffprobe[.exe]``（本项目 spec 的 datas，
+      兼容 Windows 与 macOS 二进制命名）；
+    - ``app/resources/icon.ico`` 或 ``icon.icns``（本项目独有图标资源）；
     - 不含 CXPurePlayer 的 ``bin/libmpv-2.dll``；
     - 排除 ``sys._MEIPASS``——当前正在运行的这个版本的解压目录。
     """
@@ -150,10 +151,15 @@ def _is_mei_cache(name: str, path: str) -> bool:
     if not os.path.isfile(os.path.join(path, "base_library.zip")):
         return False
     ffmpeg_dir = os.path.join(path, "ffmpeg")
-    if not (os.path.isfile(os.path.join(ffmpeg_dir, "ffmpeg.exe"))
-            and os.path.isfile(os.path.join(ffmpeg_dir, "ffprobe.exe"))):
+    has_ffmpeg = (os.path.isfile(os.path.join(ffmpeg_dir, "ffmpeg.exe"))
+                  or os.path.isfile(os.path.join(ffmpeg_dir, "ffmpeg")))
+    has_ffprobe = (os.path.isfile(os.path.join(ffmpeg_dir, "ffprobe.exe"))
+                   or os.path.isfile(os.path.join(ffmpeg_dir, "ffprobe")))
+    if not (has_ffmpeg and has_ffprobe):
         return False
-    return os.path.isfile(os.path.join(path, "app", "resources", "icon.ico"))
+    res_dir = os.path.join(path, "app", "resources")
+    return (os.path.isfile(os.path.join(res_dir, "icon.ico"))
+            or os.path.isfile(os.path.join(res_dir, "icon.icns")))
 
 
 def _is_cache_entry(name: str, path: str) -> bool:

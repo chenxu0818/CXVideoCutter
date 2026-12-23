@@ -25,7 +25,7 @@ from ..core.i18n import set_language, tr
 from ..core.logger import cleanup_old_logs, log_error, log_info
 from ..core.models import Chapter, MediaSource, Segment
 from ..core.paths import native_path
-from ..core.repair import cached_detect_result, suggested_output
+from ..core.repair import available_output, cached_detect_result
 from ..core.settings import AppSettings, default_output_dir
 from ..core.taskbar_progress import TaskbarProgress
 from ..core.theme import apply_theme, palette
@@ -55,6 +55,18 @@ class HealthMixin:
     SUBTITLE_EXTENSIONS = (".srt", ".ass", ".ssa", ".vtt")
 
 
+    @staticmethod
+    def _stop_and_wait(thread, timeout_ms: int = 5000) -> None:
+        """请求停止并等待 QThread 真正退出，避免销毁仍运行的线程导致崩溃。"""
+        if thread is None:
+            return
+        stop = getattr(thread, "stop", None)
+        if callable(stop):
+            stop()
+        deadline = time.monotonic() + timeout_ms / 1000.0
+        while thread.isRunning() and time.monotonic() < deadline:
+            thread.wait(100)
+
     def _run_repair_worker(self, worker, dlg, done_signal) -> tuple[bool, object]:
         """模态运行检测/修复 worker，返回 (是否完成, 结果)。点停止或失败返回 False。"""
         holder: dict = {"done": False, "value": None, "error": None}
@@ -76,9 +88,13 @@ class HealthMixin:
         worker.failed.connect(on_failed)
         dlg.stopped.connect(worker.stop)
         dlg.rejected.connect(worker.stop)
-        worker.start()
-        dlg.exec()
-        worker.wait(1500)
+        self._active_worker = worker
+        try:
+            worker.start()
+            dlg.exec()
+        finally:
+            self._stop_and_wait(worker)
+            self._active_worker = None
         return holder["done"], holder["error"] or holder["value"]
 
 
@@ -102,7 +118,7 @@ class HealthMixin:
         if not report.checked_issues:
             return path, False
 
-        out = suggested_output(path)
+        out = available_output(path)
         if os.path.abspath(out) == os.path.abspath(path):
             out = os.path.splitext(path)[0] + "_repaired" + os.path.splitext(path)[1]
         dlg2 = RepairProgressDialog(os.path.basename(out), "repair", self)
@@ -142,7 +158,7 @@ class HealthMixin:
         if not report.checked_issues:
             show_info(self, tr("无需修复"), tr("没有选择任何可修复的问题，文件保持不变。"))
             return
-        out = suggested_output(path)
+        out = available_output(path)
         dlg2 = RepairProgressDialog(os.path.basename(out), "repair", self)
         worker2 = RepairWorker("repair", path, result=result, output=out, parent=self)
         done2, value2 = self._run_repair_worker(worker2, dlg2, worker2.repaired)
@@ -199,13 +215,16 @@ class HealthMixin:
                 log_error(f"录制文件体检失败: {path} - {exc}")
                 new_path, repaired = path, False
             if repaired:
-                path = new_path
-                source = probe_media(path, 0)
+                try:
+                    source = probe_media(new_path, 0)
+                    path = new_path
+                except Exception as exc:
+                    log_error(f"修复后文件读取失败，保持打开原文件: {new_path} - {exc}")
+                    show_warning(self, tr("提示"), str(exc))
 
         # 先停掉上一次的扫描线程
-        if self._key_loader and self._key_loader.isRunning():
-            self._key_loader.stop()
-            self._key_loader.wait(2000)
+        if self._key_loader:
+            self._stop_and_wait(self._key_loader)
 
         # 模态扫描关键帧：扫描期间不允许操作软件；点「停止」则取消打开。
         dlg = ScanProgressDialog(os.path.basename(path), self)
@@ -226,12 +245,15 @@ class HealthMixin:
         dlg.rejected.connect(on_stopped)   # 点标题栏 X 关闭也算取消
         loader.progress.connect(on_progress)
         loader.finished_load.connect(on_finished)
-        loader.start()
-        dlg.exec()   # 模态，阻塞直到扫描完成或用户点「停止」
+        self._active_scan_loader = loader
+        try:
+            loader.start()
+            dlg.exec()   # 模态，阻塞直到扫描完成或用户点「停止」
+        finally:
+            self._stop_and_wait(loader)
+            self._active_scan_loader = None
         if result["frames"] is None:
             # 用户点了「停止」：取消扫描并放弃打开（界面保持打开前的状态）
-            if loader.isRunning():
-                loader.wait(2000)
             log_info(f"取消打开视频: {path}")
             return
 

@@ -245,7 +245,7 @@ class CleanupDialog(QDialog):
             return
         try:
             remove_entry(entry)
-        except OSError as exc:
+        except (OSError, RuntimeError) as exc:
             show_warning(self, tr("提示"), f"{exc}")
             return
         self._rebuild()

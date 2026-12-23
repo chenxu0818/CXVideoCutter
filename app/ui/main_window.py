@@ -78,6 +78,8 @@ class MainWindow(HealthMixin, PlaybackMixin, EditorMixin, ExportMixin, SettingsM
         self.out_point = 0.0
         self._next_segment_id = 0
         self._key_loader: KeyframeLoader | None = None
+        self._active_scan_loader = None
+        self._active_worker = None
         self._thumb_loader = ThumbnailLoader(self)
         self._thumb_loader.thumb_ready.connect(self._on_thumb_ready)
         self._worker: ExportWorker | None = None
@@ -758,9 +760,8 @@ class MainWindow(HealthMixin, PlaybackMixin, EditorMixin, ExportMixin, SettingsM
         for loader in (self._thumb_loader, self._preview_loader, self._filmstrip_loader):
             loader.stop()
             loader.wait(2000)
-        if self._key_loader and self._key_loader.isRunning():
-            self._key_loader.stop()
-            self._key_loader.wait(2000)
+        for thread in (self._active_worker, self._active_scan_loader, self._key_loader):
+            self._stop_and_wait(thread)
         if self._worker and self._worker.isRunning():
             self._worker.cancel()
             self._worker.wait(3000)

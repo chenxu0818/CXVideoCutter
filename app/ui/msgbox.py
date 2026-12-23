@@ -23,18 +23,23 @@ def _make_box(
     return box
 
 
-def _exec_and_destroy(box: QMessageBox) -> None:
-    """运行模态框并立即销毁，避免连续弹窗时模态栈/焦点残留。
+def _exec_and_destroy(box: QMessageBox):
+    """运行模态框并立即销毁，返回用户点击的按钮。
 
     QMessageBox.exec() 结束只是隐藏对话框，对象仍挂在 parent 上；连续弹窗
     时上一次的模态状态可能干扰下一次显示。统一限定为窗口模态并在 exec 返回后
     强制 hide + deleteLater + processEvents。
+
+    必须在 ``box.exec()`` 之后读取 ``clickedButton()`` —— exec 之前它恒为 None，
+    返回值必须在这里取出后再销毁对象。
     """
     box.setWindowModality(Qt.WindowModality.WindowModal)
     box.exec()
+    clicked = box.clickedButton()
     box.hide()
     box.deleteLater()
     QApplication.processEvents()
+    return clicked
 
 
 def show_info(parent: QWidget | None, title: str, text: str) -> None:
@@ -61,9 +66,8 @@ def ask_yes_no(
     btn_yes = box.addButton(tr("是"), QMessageBox.ButtonRole.YesRole)
     btn_no = box.addButton(tr("否"), QMessageBox.ButtonRole.NoRole)
     box.setDefaultButton(btn_yes if default_yes else btn_no)
-    clicked = box.clickedButton() is btn_yes
-    _exec_and_destroy(box)
-    return clicked
+    clicked = _exec_and_destroy(box)
+    return clicked is btn_yes
 
 
 def ask_download_or_skip(
@@ -78,10 +82,8 @@ def ask_download_or_skip(
     btn_skip = box.addButton(tr("跳过此版本"), QMessageBox.ButtonRole.NoRole)
     box.addButton(tr("暂不下载"), QMessageBox.ButtonRole.RejectRole)
     box.setDefaultButton(btn_download)
-    clicked = box.clickedButton()
-    result = "download" if clicked is btn_download else ("skip" if clicked is btn_skip else "later")
-    _exec_and_destroy(box)
-    return result
+    clicked = _exec_and_destroy(box)
+    return "download" if clicked is btn_download else ("skip" if clicked is btn_skip else "later")
 
 
 def show_about(parent: QWidget | None, title: str, text: str) -> None:

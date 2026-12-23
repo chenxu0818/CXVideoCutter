@@ -61,7 +61,11 @@ class SettingsMixin:
              scale_mode, scale_percent, log_days) = dialog.values()
             if not output_dir:
                 output_dir = default_output_dir()
-            os.makedirs(output_dir, exist_ok=True)
+            try:
+                os.makedirs(output_dir, exist_ok=True)
+            except OSError as exc:
+                show_warning(self, tr("提示"), str(exc))
+                return
             self.app_settings.set_output_dir(output_dir)
             self.app_settings.set_language(language)
             self.app_settings.set_theme(theme)

@@ -253,6 +253,22 @@ def predicted_output_paths(
             for i in range(len(segments))]
 
 
+def inputs_overlap_outputs(paths: List[str], sources: List[MediaSource]) -> bool:
+    """检查计划输出是否与任一输入源文件指向同一文件（防止边读边写损坏源文件）。"""
+    inputs = {os.path.normcase(os.path.abspath(s.path)) for s in sources}
+    for path in paths:
+        if os.path.normcase(os.path.abspath(path)) in inputs:
+            return True
+        if os.path.isfile(path):
+            for src in sources:
+                try:
+                    if os.path.samefile(path, src.path):
+                        return True
+                except OSError:
+                    pass
+    return False
+
+
 def _copy_trailing_trim(source: MediaSource) -> float:
     """流复制片段尾部多扣一帧，避免带入无法解码的悬空 B 帧。
 
@@ -454,6 +470,9 @@ class ExportWorker(QThread):
             # 优先使用 UI 覆盖预检时固定的时间戳，避免跨秒导致预检路径与实际写入路径不一致
             stamp = self.stamp or datetime.now().strftime("%Y%m%d_%H%M%S")
             out_dir, out_stem, _ = output_target(self.settings, main, stamp)
+            planned = predicted_output_paths(self.settings, main, self.segments, stamp=stamp)
+            if inputs_overlap_outputs(planned, self.sources):
+                raise RuntimeError(tr("输出与输入相同"))
             log_info(f"导出时间戳={stamp}")
             if out_dir:
                 os.makedirs(out_dir, exist_ok=True)

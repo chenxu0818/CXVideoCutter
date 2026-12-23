@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import os
 import tempfile
 from collections import deque
@@ -108,7 +109,11 @@ class PreviewFrameLoader(QThread):
             # 只保留最近几张，避免临时文件无限累积
             try:
                 directory = os.path.dirname(out) or "."
-                prefix = os.path.basename(out).split("_")[0] + "_"
+                # out 形如 <base>_<rid>.jpg（如 cxvc_preview_frame_7.jpg），
+                # 序号前的完整基名才是前缀；只取 split("_")[0] 会得到 "cxvc_"，
+                # 导致 int("preview_frame_7") 恒失败、预览帧永不清理。
+                stem = os.path.splitext(os.path.basename(out))[0]
+                prefix = stem.rsplit("_", 1)[0] + "_"
                 for name in os.listdir(directory):
                     if not name.startswith(prefix):
                         continue
@@ -167,7 +172,7 @@ class KeyframeLoader(QThread):
 class ThumbnailLoader(QThread):
     """后台抽取片段首帧，避免阻塞界面。"""
 
-    thumb_ready = Signal(int, str)  # segment id, thumbnail path
+    thumb_ready = Signal(int, str, str)  # segment id, thumbnail path, video path
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -179,7 +184,10 @@ class ThumbnailLoader(QThread):
     def add(self, seg_id: int, video_path: str, time: float, width: int = 320) -> str:
         cache_dir = os.path.join(tempfile.gettempdir(), "cx-video-cutter-thumbs")
         os.makedirs(cache_dir, exist_ok=True)
-        out_path = os.path.join(cache_dir, f"seg_{seg_id}_{int(time * 1000)}.jpg")
+        # 缓存键包含视频路径哈希：切换视频后 _next_segment_id 归零，
+        # 仅按 seg_id+time 命名会让旧视频的异步缩略图回填到新视频。
+        digest = hashlib.sha256(video_path.encode("utf-8", "replace")).hexdigest()[:10]
+        out_path = os.path.join(cache_dir, f"seg_{seg_id}_{digest}_{int(time * 1000)}.jpg")
         with QMutexLocker(self._mutex):
             self._queue.append((seg_id, video_path, time, width, out_path))
         if not self.isRunning():
@@ -210,7 +218,7 @@ class ThumbnailLoader(QThread):
                 continue
             seg_id, path, time, width, out = item
             if extract_frame(path, time, out, width, proc_box=self._proc_box):
-                self.thumb_ready.emit(seg_id, out)
+                self.thumb_ready.emit(seg_id, out, path)
 
 
 class TimeEdit(QLineEdit):
