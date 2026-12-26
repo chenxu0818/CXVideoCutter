@@ -13,7 +13,7 @@ TRANSLATIONS = {
     "zh_CN": {
         "关于文本": "CXVideoCutter\n\n基于 FFmpeg 的影片无损剪辑工具\n"
                  "支持：多段选取、关键帧/1秒/30秒定位、无损剪辑与合并、\n"
-                 "轨道管理、章节、分辨率转换与多种封装格式。\n\n"
+                 "轨道管理、章节与多种封装格式。\n\n"
                  "FFmpeg: ",
         "界面缩放提示": "自动档按屏幕逻辑分辨率选择；手动档可精细调整，更改后立即生效。",
         "手动": "手动",
@@ -182,7 +182,7 @@ TRANSLATIONS = {
         "播放/暂停": "播放/暫停",
         "关于文本": "CXVideoCutter\n\n基於 FFmpeg 的影片無損剪輯工具\n"
                  "支援：多段選取、關鍵影格/1秒/30秒定位、無損剪輯與合併、\n"
-                 "軌道管理、章節、解析度轉換與多種封裝格式。\n\n"
+                 "軌道管理、章節與多種封裝格式。\n\n"
                  "FFmpeg: ",
         "打开视频后显示时间轴": "開啟影片後顯示時間軸",
         "片段 ": "片段 ",
@@ -216,17 +216,11 @@ TRANSLATIONS = {
         "多段分别导出": "多段分別匯出",
         "合并导出": "合併匯出",
         "导出方式": "匯出方式",
-        "原分辨率（无损，不重编码）": "原解析度（無損，不重新編碼）",
-        "720p（H264 重编码）": "720p（H264 重新編碼）",
-        "1080p（H264 重编码）": "1080p（H264 重新編碼）",
-        "4K（H264 重编码）": "4K（H264 重新編碼）",
-        "分辨率": "解析度",
         "原视频格式": "原影片格式",
         "导出格式": "匯出格式",
         "输出目录": "輸出資料夾",
         "浏览…": "瀏覽…",
-        "原分辨率将直接复制视频流，剪辑速度最快且画质无损。": "原解析度將直接複製影片串流，剪輯速度最快且畫質無損。",
-        "非原分辨率：视频流将使用 H.264 重新编码，音频保持复制。": "非原解析度：影片串流將使用 H.264 重新編碼，音訊保持複製。",
+        "视频、音频与字幕流直接复制，剪辑速度最快且画质无损。": "影片、音訊與字幕串流直接複製，剪輯速度最快且畫質無損。",
         "开始导出": "開始匯出",
         "取消": "取消",
         "就绪": "就緒",
@@ -470,7 +464,7 @@ TRANSLATIONS = {
         "关于文本": "CXVideoCutter\n\nA lossless video cutter based on FFmpeg\n"
                 "Features: multi-segment selection, keyframe/1s/30s stepping,\n"
                 "lossless cut & merge, track management, chapters,\n"
-                "resolution conversion and multiple containers.\n\nFFmpeg: ",
+                "and multiple containers.\n\nFFmpeg: ",
         "打开视频后显示时间轴": "Timeline appears after opening a video",
         "片段 ": "Segment ",
         "已选片段": "Selected Segments",
@@ -503,17 +497,11 @@ TRANSLATIONS = {
         "多段分别导出": "Export segments separately",
         "合并导出": "Merge into one file",
         "导出方式": "Mode",
-        "原分辨率（无损，不重编码）": "Original (lossless, no re-encode)",
-        "720p（H264 重编码）": "720p (H264 re-encode)",
-        "1080p（H264 重编码）": "1080p (H264 re-encode)",
-        "4K（H264 重编码）": "4K (H264 re-encode)",
-        "分辨率": "Resolution",
         "原视频格式": "Original format",
         "导出格式": "Format",
         "输出目录": "Output folder",
         "浏览…": "Browse…",
-        "原分辨率将直接复制视频流，剪辑速度最快且画质无损。": "Original resolution copies the video stream directly - fastest and lossless.",
-        "非原分辨率：视频流将使用 H.264 重新编码，音频保持复制。": "Non-original resolution: video is re-encoded with H.264, audio is copied.",
+        "视频、音频与字幕流直接复制，剪辑速度最快且画质无损。": "Video, audio and subtitle streams are copied directly - fastest and lossless.",
         "开始导出": "Start Export",
         "取消": "Cancel",
         "就绪": "Ready",

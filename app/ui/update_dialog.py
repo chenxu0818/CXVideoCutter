@@ -23,10 +23,10 @@ from ..core.update_checker import (
     REPO_URL, UpdateChecker, UpdateDownloader, download_dir, extract_macos_zip,
 )
 from ..version import APP_VERSION_TAG
-from .msgbox import ask_download_or_skip, ask_yes_no, show_warning
+from .msgbox import CenterOnShow, ask_download_or_skip, ask_yes_no, show_warning
 
 
-class UpdateDialog(QDialog):
+class UpdateDialog(CenterOnShow, QDialog):
     """帮助 → 更新：当前版本 / GitHub 地址 / 检查更新。"""
 
     def __init__(self, parent=None):

@@ -8,7 +8,7 @@
 
 A cross-platform video editing tool built on FFmpeg and PySide6. It focuses on lossless multi-segment cutting and merging, with video / audio / subtitle / chapter track management, multiple languages and themes. Released builds bundle a streamlined FFmpeg / FFprobe, so no separate installation is needed.
 
-> Original-resolution mode uses `-c:v copy` to copy the video stream directly: fast and lossless, but cut boundaries are limited by the source keyframes. For frame-accurate cuts, use the 720p / 1080p / 4K re-encode modes (H.264, CRF 18).
+> Export always uses `-c:v copy` / `-c:a copy` to copy streams directly: fast and lossless, but cut boundaries are limited by the source keyframes. Use the frame strip for precise positioning.
 
 ## Features
 
@@ -19,9 +19,8 @@ A cross-platform video editing tool built on FFmpeg and PySide6. It focuses on l
 - Volume control: preview playback supports volume adjustment and mute.
 - Fixed layout: the video preview fills the available height, the frame strip can be collapsed to enlarge the video area, the right panel is fixed at 280px, and there is no horizontal drag handle between the panels.
 - Playback controls: play / pause, stop and mute are icon-only buttons (no text), following the CXPurePlayer design.
-- Lossless export: at original resolution the video, audio and subtitle streams are copied without re-encoding — the fastest option. In merge mode, cut boundaries snap to keyframes and the trailing B-frame is trimmed so joined segments play without a hitch.
+- Lossless export: video, audio and subtitle streams are copied without re-encoding — the fastest option. In merge mode, cut boundaries snap to keyframes and the trailing B-frame is trimmed so joined segments play without a hitch.
 - Output file: specify the full output path (with a default filename) in the export settings and rename it before exporting; existing target files are listed for overwrite confirmation; separate exports append a localized segment suffix (`_part01` in English, `_片段01` in Chinese).
-- Re-encode export: 720p / 1080p / 4K use libx264 for video while audio stays copied.
 - Export modes: export segments as separate files, or process them and merge into one file; segment processing uses bounded concurrency (default 2, configurable via `CXVC_EXPORT_WORKERS`).
 - Container format: keep the source format or choose MKV / MP4.
 - Track management: shows video, audio, subtitle and attachment tracks from the main video with export checkboxes; supports adding external audio / subtitle tracks.
@@ -42,13 +41,13 @@ A cross-platform video editing tool built on FFmpeg and PySide6. It focuses on l
 
 ## Download and install
 
-Current version: **v1.2.2**. Download the build for your platform from [Releases](https://github.com/chenxu0818/CXVideoCutter/releases) (all filenames include the version number):
+Current version: **v1.2.3**. Download the build for your platform from [Releases](https://github.com/chenxu0818/CXVideoCutter/releases) (all filenames include the version number):
 
 | Platform              | File                                     | Notes                          |
 | ------------------- | -------------------------------------- | ---------------------------- |
-| Windows x64         | `CXVideoCutter-v1.2.2-win-x64.exe`     | For 64-bit Windows             |
-| Windows ARM64       | `CXVideoCutter-v1.2.2-win-arm64.exe`   | For ARM64 Windows devices      |
-| macOS Apple Silicon | `CXVideoCutter-v1.2.2-macos-arm64.zip` | Unzip to get `CXVideoCutter.app` |
+| Windows x64         | `CXVideoCutter-v1.2.3-win-x64.exe`     | For 64-bit Windows             |
+| Windows ARM64       | `CXVideoCutter-v1.2.3-win-arm64.exe`   | For ARM64 Windows devices      |
+| macOS Apple Silicon | `CXVideoCutter-v1.2.3-macos-arm64.zip` | Unzip to get `CXVideoCutter.app` |
 
 On macOS, if Gatekeeper blocks the first launch, right-click the `.app` and choose Open, or allow it in System Settings → Privacy & Security. The release bundle is ad-hoc signed; notarization is still required for distribution to others.
 
@@ -58,7 +57,7 @@ On macOS, if Gatekeeper blocks the first launch, right-click the `.app` and choo
 2. Use the Frame / 1 s / 30 s step controls below the preview, or click on the timeline to position the playhead.
 3. Click "Set In (I)" and "Set Out (O)", then "Add Segment"; you can also drag directly on the timeline.
 4. Check the segment list on the right, select the tracks to export, and add chapters or external audio / subtitles if needed.
-5. Open Export Settings, choose export mode, resolution and format, confirm or change the output filename, then click "Start Export".
+5. Open Export Settings, choose export mode and format, confirm or change the output filename, then click "Start Export".
 
 ## Details
 
@@ -77,8 +76,7 @@ On macOS, if Gatekeeper blocks the first launch, right-click the `.app` and choo
 
 ### Export
 
-- Original resolution: the video stream is copied with no quality loss; subtitles are converted to `mov_text` in MP4 and kept as-is in other containers.
-- Re-encode resolution: video uses `libx264 -preset medium -crf 18 -pix_fmt yuv420p`, audio stays copied.
+- Video, audio and subtitle streams are copied with no quality loss; subtitles are converted to `mov_text` in MP4 and kept as-is in other containers.
 - Merge export first writes temporary files for each segment, then combines them with a concat list and writes remapped chapters.
 - Export settings are locked during export so parameters cannot be changed mid-task.
 
@@ -141,7 +139,7 @@ CXVideoCutter/
 
 ## License and third-party components
 
-This project is licensed under [GPL-3.0-or-later](LICENSE). The bundled FFmpeg / x264 binaries are built in a GPLv3-compatible way; when redistributing, follow [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+This project is licensed under [GPL-3.0-or-later](LICENSE). The bundled FFmpeg binaries are built in a GPLv3-compatible way (without libx264); when redistributing, follow [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
 Main third-party components:
 

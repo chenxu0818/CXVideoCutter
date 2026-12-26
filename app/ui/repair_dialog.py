@@ -11,9 +11,10 @@ from PySide6.QtWidgets import (
 from ..core.i18n import tr
 from ..core.repair import DetectResult, Issue
 from ..core.ui_scale import ui_px
+from .msgbox import CenterOnShow
 
 
-class RepairReportDialog(QDialog):
+class RepairReportDialog(CenterOnShow, QDialog):
     """体检报告：列出发现的问题，可勾选可修复项，询问是否修复。
 
     - accept() 表示用户确认修复（checked_issues 为要修复的问题）；
@@ -100,7 +101,7 @@ class RepairReportDialog(QDialog):
         return [i for i in self.result.fixable_issues if i.title in selected]
 
 
-class RepairProgressDialog(QDialog):
+class RepairProgressDialog(CenterOnShow, QDialog):
     """修复进度：模态显示进度，可点「停止」取消。"""
     stopped = Signal()
 

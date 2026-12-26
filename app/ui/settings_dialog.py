@@ -14,9 +14,10 @@ from ..core.settings import LOG_RETENTION_DEFAULT, LOG_RETENTION_MAX, LOG_RETENT
 from ..core.theme import THEME_CHOICES
 from ..core.ui_scale import AUTO, MANUAL, ui_px
 from .app_icon import app_icon
+from .msgbox import CenterOnShow
 
 
-class SettingsDialog(QDialog):
+class SettingsDialog(CenterOnShow, QDialog):
     def __init__(
         self, output_dir: str, language: str, theme: str = "default",
         allow_overlap: bool = True, scale_mode: str = AUTO, scale_percent: int = 100,
@@ -117,6 +118,8 @@ class SettingsDialog(QDialog):
         self.btn_box = QDialogButtonBox(
             QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel
         )
+        # 确定 / 取消按钮居中显示（恢复默认仍在左侧）
+        self.btn_box.setCenterButtons(True)
         self.btn_reset = QPushButton(tr("恢复默认"))
         self.btn_reset.clicked.connect(self._restore)
         self.btn_box.addButton(self.btn_reset, QDialogButtonBox.ButtonRole.ResetRole)

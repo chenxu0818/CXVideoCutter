@@ -13,14 +13,58 @@ from PySide6.QtWidgets import QApplication, QDialogButtonBox, QMessageBox, QWidg
 from ..core.i18n import tr
 
 
+def _center_buttons(box: QMessageBox) -> None:
+    """确保 QMessageBox 的按钮盒居中。
+
+    关键：Qt 的 QMessageBox.setWindowModality() 会把 buttonBox 的 centerButtons
+    重置为 False（即使设置为 WindowModal 或 NonModal 都会触发），因此必须在
+    设置模态之后、进入 exec() 之前再次调用本函数；否则 Windows 上「确定 /
+    是 / 否」仍会靠右显示。
+    """
+    button_box = box.findChild(QDialogButtonBox)
+    if button_box is not None:
+        button_box.setCenterButtons(True)
+
+
 def _make_box(
     parent: QWidget | None, icon: QMessageBox.Icon, title: str, text: str
 ) -> QMessageBox:
     box = QMessageBox(icon, title, text, QMessageBox.StandardButton.NoButton, parent)
-    button_box = box.findChild(QDialogButtonBox)
-    if button_box is not None:
-        button_box.setCenterButtons(True)
+    # 必须先设模态，再开居中；顺序反了会被 setWindowModality 覆盖。
+    box.setWindowModality(Qt.WindowModality.WindowModal)
+    _center_buttons(box)
     return box
+
+
+def center_dialog(dialog: QWidget) -> None:
+    """将弹窗几何居中到父窗口；无可见父窗口时居中到当前屏幕可用区域。
+
+    Qt 默认只对部分对话框自动居中，多屏或父窗口移动后容易偏移。统一在
+    exec()/show() 之前显式居中，并限制在屏幕可用区域内。
+    """
+    parent = dialog.parentWidget()
+    screen = dialog.screen() or QApplication.primaryScreen()
+    if parent is not None and parent.isVisible():
+        center = parent.frameGeometry().center()
+    elif screen is not None:
+        center = screen.availableGeometry().center()
+    else:
+        return
+    rect = dialog.frameGeometry()
+    rect.moveCenter(center)
+    if screen is not None:
+        area = screen.availableGeometry()
+        rect.moveLeft(max(area.left(), min(rect.left(), area.right() - rect.width())))
+        rect.moveTop(max(area.top(), min(rect.top(), area.bottom() - rect.height())))
+    dialog.move(rect.topLeft())
+
+
+class CenterOnShow:
+    """QDialog mixin：每次显示前居中到父窗口，保证所有弹窗位置一致。"""
+
+    def showEvent(self, event) -> None:  # noqa: N802 - Qt 回调
+        super().showEvent(event)
+        center_dialog(self)
 
 
 def _exec_and_destroy(box: QMessageBox):
@@ -33,7 +77,9 @@ def _exec_and_destroy(box: QMessageBox):
     必须在 ``box.exec()`` 之后读取 ``clickedButton()`` —— exec 之前它恒为 None，
     返回值必须在这里取出后再销毁对象。
     """
-    box.setWindowModality(Qt.WindowModality.WindowModal)
+    # 所有按钮已添加完毕，再兜底居中一次（防止 addButton/模态切换重置布局）
+    _center_buttons(box)
+    center_dialog(box)
     box.exec()
     clicked = box.clickedButton()
     box.hide()

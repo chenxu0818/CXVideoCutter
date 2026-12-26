@@ -33,7 +33,7 @@ from ..core.theme import palette
 from ..core.ui_scale import ui_px
 from .app_icon import app_icon
 from .icons import make_icon
-from .msgbox import ask_yes_no, show_warning
+from .msgbox import CenterOnShow, ask_yes_no, show_warning
 
 # 列宽基准像素，运行时按 ui_px 缩放。列头与数据行共用同一组宽度。
 _NAME_W = 340
@@ -50,7 +50,7 @@ _ROW_H = 32
 _DANGER = "#e5484d"
 
 
-class CleanupDialog(QDialog):
+class CleanupDialog(CenterOnShow, QDialog):
     """通用清理弹窗：kind = 'cache' | 'log'。"""
 
     def __init__(self, kind: str, parent=None) -> None:

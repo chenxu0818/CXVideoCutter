@@ -59,6 +59,35 @@ class TestMsgBox(unittest.TestCase):
         self._patch_click(tr("暂不下载"))
         self.assertEqual(msgbox.ask_download_or_skip(None, "v9.9.9"), "later")
 
+    def test_all_msgbox_buttons_centered_during_exec(self):
+        """回归：setWindowModality 会重置 centerButtons，exec 期间必须仍为居中。"""
+        from PySide6.QtWidgets import QDialogButtonBox
+
+        observed = []
+
+        original = msgbox._exec_and_destroy
+
+        def patched(box: QMessageBox):
+            def inspect_and_click():
+                button_box = box.findChild(QDialogButtonBox)
+                observed.append(bool(button_box and button_box.centerButtons()))
+                target = box.buttons()[0] if box.buttons() else None
+                self.assertIsNotNone(target)
+                target.click()
+
+            QTimer.singleShot(0, inspect_and_click)
+            return original(box)
+
+        msgbox._exec_and_destroy = patched
+        self.addCleanup(setattr, msgbox, "_exec_and_destroy", original)
+
+        msgbox.show_info(None, "提示", "请先打开视频文件")
+        msgbox.show_warning(None, "警告", "测试")
+        msgbox.show_about(None, "关于", "测试")
+        msgbox.ask_yes_no(None, "确认？", "标题")
+        msgbox.ask_download_or_skip(None, "v9.9.9")
+        self.assertEqual(observed, [True] * 5)
+
 
 if __name__ == "__main__":
     unittest.main()

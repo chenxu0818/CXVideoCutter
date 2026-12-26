@@ -8,9 +8,10 @@ from PySide6.QtWidgets import QDialog, QHBoxLayout, QPushButton, QVBoxLayout
 from ..core.ui_scale import ui_px
 from ..core.i18n import tr
 from .app_icon import app_icon
+from .msgbox import CenterOnShow
 
 
-class ExportDialog(QDialog):
+class ExportDialog(CenterOnShow, QDialog):
     def __init__(self, panel, parent=None):
         super().__init__(parent)
         self._busy = False

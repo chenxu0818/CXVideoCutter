@@ -101,7 +101,7 @@ class TestCommandAndNaming(unittest.TestCase):
         settings = ExportSettings()
         worker = ExportWorker(ExportSettings(), [src], [Segment(10.0, 30.0)], [])
         cmd = worker._build_segment_cmd(
-            Segment(start=10.0, end=30.0), r"D:\out\seg.ts", "ts", 0,
+            Segment(start=10.0, end=30.0), r"D:\out\seg.ts", "ts",
             [src.streams[0]], None, trailing_trim=0.04,
         )
         self.assertEqual(cmd[cmd.index("-ss") + 1], "10.000000")
@@ -111,16 +111,17 @@ class TestCommandAndNaming(unittest.TestCase):
         self.assertEqual(cmd[cmd.index("-c:a") + 1], "copy")
         self.assertEqual(cmd[-1], r"D:\out\seg.ts")
 
-    def test_build_segment_cmd_reencode_mp4(self):
+    def test_build_segment_cmd_mp4_always_stream_copy(self):
         src = _source()
         worker = ExportWorker(ExportSettings(), [src], [Segment(1.0, 11.0)], [])
         cmd = worker._build_segment_cmd(
-            Segment(start=1.0, end=11.0), r"D:\out\seg.mp4", "mp4", 720,
+            Segment(start=1.0, end=11.0), r"D:\out\seg.mp4", "mp4",
             [src.streams[0]], None, 0.0,
         )
-        self.assertEqual(cmd[cmd.index("-c:v") + 1], "libx264")
-        self.assertEqual(cmd[cmd.index("-vf") + 1], "scale=-2:720")
+        self.assertEqual(cmd[cmd.index("-c:v") + 1], "copy")
+        self.assertEqual(cmd[cmd.index("-c:a") + 1], "copy")
         self.assertEqual(cmd[cmd.index("-c:s") + 1], "mov_text")
+        self.assertNotIn("-vf", cmd)
         self.assertIn("+faststart", cmd)
 
     def test_concat_line(self):
@@ -186,7 +187,7 @@ class TestLosslessFramemd5(unittest.TestCase):
             # 直接复用命令构造与执行，避免 QThread 事件循环依赖
             cmd = worker._build_segment_cmd(
                 _align_segment(Segment(start=0.0, end=2.0), keyframes),
-                out_path, "ts", 0, [StreamInfo(0, 0, "video", "mpeg2video", enabled=True)],
+                out_path, "ts", [StreamInfo(0, 0, "video", "mpeg2video", enabled=True)],
                 None, 0.0,
             )
             run = subprocess.run(cmd, capture_output=True, text=True, errors="replace")

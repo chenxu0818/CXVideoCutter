@@ -1,4 +1,4 @@
-"""导出设置面板：导出方式、分辨率、格式、输出目录与进度。"""
+"""导出设置面板：导出方式、格式、输出文件与进度。"""
 
 from __future__ import annotations
 
@@ -17,12 +17,6 @@ from ..core.i18n import tr
 from ..core.models import ExportSettings
 from ..core.paths import native_path
 
-RES_LABELS = [
-    "原分辨率（无损，不重编码）",
-    "720p（H264 重编码）",
-    "1080p（H264 重编码）",
-    "4K（H264 重编码）",
-]
 FORMAT_LABELS = ["原视频格式", "MKV", "MP4"]
 
 
@@ -59,11 +53,6 @@ class ExportPanel(QWidget):
         mode_layout.addWidget(self.rb_separate)
         mode_layout.addWidget(self.rb_merge)
         self.form.addRow(tr("导出方式"), self.mode_widget)
-
-        self.combo_res = QComboBox()
-        self.combo_res.addItems([tr(t) for t in RES_LABELS])
-        self.combo_res.currentIndexChanged.connect(self._update_settings)
-        self.form.addRow(tr("分辨率"), self.combo_res)
 
         self.combo_format = QComboBox()
         self.combo_format.addItems([tr(t) for t in FORMAT_LABELS])
@@ -147,23 +136,20 @@ class ExportPanel(QWidget):
 
     def _update_settings(self, *args) -> None:
         self.settings.mode = "merge" if self.rb_merge.isChecked() else "separate"
-        self.settings.resolution = ["original", "720p", "1080p", "4k"][self.combo_res.currentIndex()]
         self.settings.container = ["original", "mkv", "mp4"][self.combo_format.currentIndex()]
         self.settings.output_file = native_path(self.edit_file.text().strip())
         if self.settings.output_file:
             self.settings.output_dir = native_path(
                 os.path.dirname(self.settings.output_file)
             )
-        self.info.setText(tr("原分辨率将直接复制视频流，剪辑速度最快且画质无损。")
-                          if self.settings.resolution == "original" else
-                          tr("非原分辨率：视频流将使用 H.264 重新编码，音频保持复制。"))
+        self.info.setText(tr("视频、音频与字幕流直接复制，剪辑速度最快且画质无损。"))
 
     def setBusy(self, busy: bool) -> None:  # noqa: N802
         self.btn_export.setEnabled(not busy)
         self.btn_cancel.setEnabled(busy)
         # 导出期间锁定所有设置项，避免参数在任务进行中被改动导致结果不一致
         for widget in (
-            self.rb_separate, self.rb_merge, self.combo_res,
+            self.rb_separate, self.rb_merge,
             self.combo_format, self.edit_file, self.btn_browse,
         ):
             widget.setEnabled(not busy)
@@ -223,7 +209,6 @@ class ExportPanel(QWidget):
         self.title.setText(tr("导出设置"))
         labels = [
             (self.mode_widget, tr("导出方式")),
-            (self.combo_res, tr("分辨率")),
             (self.combo_format, tr("导出格式")),
             (self.file_widget, tr("输出文件")),
         ]
@@ -233,8 +218,6 @@ class ExportPanel(QWidget):
                 label.setText(text)
         self.rb_separate.setText(tr("多段分别导出"))
         self.rb_merge.setText(tr("合并导出"))
-        for i, item in enumerate(RES_LABELS):
-            self.combo_res.setItemText(i, tr(item))
         for i, item in enumerate(FORMAT_LABELS):
             self.combo_format.setItemText(i, tr(item))
         self.edit_file.setPlaceholderText(tr("选择输出文件"))

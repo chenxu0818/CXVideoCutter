@@ -9,9 +9,10 @@ from PySide6.QtWidgets import (
 
 from ..core.i18n import tr
 from ..core.ui_scale import ui_px
+from .msgbox import CenterOnShow
 
 
-class ScanProgressDialog(QDialog):
+class ScanProgressDialog(CenterOnShow, QDialog):
     """扫描关键帧时的模态进度对话框。
 
     - 显示当前进度百分比与文件名；

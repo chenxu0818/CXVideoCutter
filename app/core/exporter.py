@@ -423,7 +423,7 @@ class ExportWorker(QThread):
     def run(self) -> None:
         temp_dir = ""
         log_info("=== 开始导出任务 ===")
-        log_info(f"模式={self.settings.mode} 分辨率={self.settings.resolution} "
+        log_info(f"模式={self.settings.mode} "
                  f"容器={self.settings.container} 输出文件={self.settings.output_file} "
                  f"输出目录={self.settings.output_dir} "
                  f"片段数={len(self.segments)} 章节数={len(self.chapters)}")
@@ -435,12 +435,11 @@ class ExportWorker(QThread):
 
             main = self.sources[0]
             ext = self._target_ext(main)
-            height = ExportSettings.RESOLUTION_HEIGHTS.get(self.settings.resolution, 0)
             enabled = [s for src in self.sources for s in src.streams if s.enabled]
             if not enabled:
                 raise RuntimeError(tr("请至少勾选一条需要导出的轨道"))
             log_info(f"主视频={main.path} 时长={main.duration:.3f}s 扩展名={ext} "
-                     f"重编码高度={height} 启用轨道数={len(enabled)}")
+                     f"启用轨道数={len(enabled)}")
 
             temp_dir = tempfile.mkdtemp(prefix="export_", dir=cache_subdir("tmp"))
             merge = self.settings.mode == "merge"
@@ -449,7 +448,7 @@ class ExportWorker(QThread):
             # 会造成前置画面混入、音频与视频起点错位，拼接处出现卡顿。
             # 把边界吸附到最近关键帧，保证每段都是完整 GOP。
             segment_list = list(self.segments)
-            if merge and height <= 0:
+            if merge:
                 keyframes = list(self.keyframes) or get_keyframes(main.path)
                 if keyframes:
                     aligned: List[Segment] = []
@@ -503,8 +502,8 @@ class ExportWorker(QThread):
                     chapter_file, self.chapters, seg.start, seg.duration
                 )
 
-                trim = _copy_trailing_trim(main) if (merge and height <= 0) else 0.0
-                cmd = self._build_segment_cmd(seg, out_path, ext, height, enabled,
+                trim = _copy_trailing_trim(main) if merge else 0.0
+                cmd = self._build_segment_cmd(seg, out_path, ext, enabled,
                                               chapter_file if has_chapters else None,
                                               trim)
                 base = i * 100 / total
@@ -599,7 +598,7 @@ class ExportWorker(QThread):
                 chapter_file = os.path.join(temp_dir, "chapters_merge.ffmeta")
                 # 章节时间轴必须以各段实际写入的时长为基准（关键帧对齐 + 尾部
                 # 多扣一帧后的真实时长），否则合并输出的章节会整体偏移。
-                trim = _copy_trailing_trim(main) if height <= 0 else 0.0
+                trim = _copy_trailing_trim(main)
                 effective_durations = [
                     (actual_durations[i] if i < len(actual_durations) and actual_durations[i] > 0
                      else max(0.01, seg.duration - trim))
@@ -654,7 +653,6 @@ class ExportWorker(QThread):
         seg: Segment,
         out_path: str,
         ext: str,
-        height: int,
         enabled: List[StreamInfo],
         chapter_file: Optional[str],
         trailing_trim: float = 0.0,
@@ -677,15 +675,7 @@ class ExportWorker(QThread):
         for s in enabled:
             cmd += ["-map", f"{s.input_index}:{s.index}"]
 
-        if height > 0:
-            cmd += [
-                "-c:v", "libx264", "-preset", "medium", "-crf", "18",
-                "-pix_fmt", "yuv420p", "-vf", f"scale=-2:{height}",
-            ]
-        else:
-            cmd += ["-c:v", "copy"]
-
-        cmd += ["-c:a", "copy"]
+        cmd += ["-c:v", "copy", "-c:a", "copy"]
         if ext == "mp4":
             cmd += ["-c:s", "mov_text"]
         else:
