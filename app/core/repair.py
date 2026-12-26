@@ -25,12 +25,16 @@ import json
 import os
 import subprocess
 import tempfile
+from bisect import bisect_right
 from dataclasses import asdict, dataclass, field
+from itertools import accumulate
 from typing import Callable, List, Optional, Tuple
 
 from .cleanup import cache_root, cache_subdir
-from .ffmpeg import FFPROBE, NO_WINDOW, _ffprobe_version
+from .ffmpeg import (FFPROBE, NO_WINDOW, _ffprobe_version, _load_keyframe_cache,
+                     _save_keyframe_cache, probe_raw_json)
 from .i18n import tr
+from .logger import log_info
 
 TICK_RATE = 90000          # MPEG-TS 时间基：90kHz
 GAP_THRESHOLD = 45000      # 超过 0.5s 的跳变视为时间戳空洞
@@ -39,7 +43,7 @@ TS_PACKET_SIZE = 188
 
 # 体检结果缓存：与关键帧缓存同键（路径+大小+mtime），换 ffprobe 后失效
 _DETECT_CACHE_DIR = os.path.join(cache_root(), "detect")
-_DETECT_CACHE_VERSION = 1
+_DETECT_CACHE_VERSION = 2  # v2：新增 gap_tick_positions / video_min_pts（关键帧重映射）
 
 
 @dataclass
@@ -58,6 +62,11 @@ class DetectResult:
     issues: List[Issue] = field(default_factory=list)
     # 空洞事件：(包序号, 跳变 tick)，仅以视频流为基准，避免音视频重复计数
     gaps: List[Tuple[int, int]] = field(default_factory=list)
+    # 每个空洞发生时的视频时间戳（90kHz），与 gaps 一一对应；用于修复后关键帧时间重映射
+    gap_tick_positions: List[int] = field(default_factory=list)
+    # 空洞检测基准 key（视频 DTS，缺省 PTS）的最小值，与 gap_tick_positions 同源，
+    # 用于关键帧时间重映射（避免 B 帧 PTS/DTS 偏移导致阈值错位）
+    video_min_key: Optional[int] = None
     min_tick: Optional[int] = None
     max_tick: Optional[int] = None
     total_gap_ticks: int = 0
@@ -71,6 +80,10 @@ class DetectResult:
     video_start: float = 0.0
     audio_info: List[Tuple[int, float, float]] = field(default_factory=list)  # (流序号, 起点, 时长)
     is_ts: bool = False
+    # 仅内存使用：检测扫描时顺带收集的含时间戳包清单，供 repair_video 跳过二次解析。
+    # 不写入体检缓存（体积大，且缓存命中时仍可回退全量扫描正常修复）。
+    # 每项：(包序号, PTS绝对文件偏移, PTS, DTS绝对文件偏移, DTS, (PCR的AF起始绝对偏移, PCR值))
+    edits: List[Tuple] = field(default_factory=list, repr=False, compare=False)
 
     @property
     def fixable_issues(self) -> List[Issue]:
@@ -79,6 +92,21 @@ class DetectResult:
     @property
     def has_fixable(self) -> bool:
         return bool(self.fixable_issues)
+
+
+def log_detect_result(result: DetectResult, source: str = "体检") -> None:
+    """将体检结果逐条写入日志，便于离线确认问题明细与时间节点。"""
+    log_info(
+        f"[{source}] 结果: {len(result.issues)} 项"
+        f"（可修复 {len(result.fixable_issues)} 项，包数 {result.packet_count}，"
+        f"空洞 {len(result.gaps)} 处 / 累计 {result.total_gap_ticks / TICK_RATE:.2f}s，"
+        f"声明时长 {result.declared_duration:.2f}s / 实际内容 {result.content_duration:.2f}s）"
+    )
+    for idx, issue in enumerate(result.issues, 1):
+        detail = " ".join(str(issue.detail).split())
+        log_info(f"[{source}] 问题 {idx}/{len(result.issues)} code={issue.code} "
+                 f"可修复={'是' if issue.fixable else '否'} 级别={issue.severity} "
+                 f"标题={issue.title} 详情={detail}")
 
 
 # ---------------------------------------------------------------------------
@@ -97,6 +125,9 @@ def _detect_cache_path(path: str) -> str:
 
 def _result_to_dict(result: DetectResult) -> dict:
     data = asdict(result)
+    # edits 仅用于同一次「检测→修复」的内存传递，不落盘：
+    # 7.7GB 文件约 30 万条，写入缓存会膨胀数十 MB 且二次打开用不到。
+    data.pop("edits", None)
     # dataclass 中的 tuple 序列化后变成 list，QP 侧按 list 使用即可
     return data
 
@@ -224,17 +255,51 @@ def _parse_packet(pkt: bytes) -> Tuple[int, Optional[int], Optional[int], Option
             pcr, stream_id)
 
 
+def _fast_parse_packet(block: bytes, off: int, n: int):
+    """块内零切片解析 TS 包，语义与 _parse_packet 完全一致。
+
+    返回 (pid, pts_off, pts, dts_off, dts, pcr, stream_id)，其中偏移均为
+    相对块起始的绝对下标（_parse_packet 返回相对包起始的偏移）。先做字段
+    快筛，只有真正含 PCR 或 PES 时间戳的包才读 5/6 字节时间字段，避免对
+    97% 以上的普通包做函数调用与切片分配。
+    """
+    if block[off] != 0x47:
+        return -1, None, None, None, None, None, None
+    b1 = block[off + 1]
+    b3 = block[off + 3]
+    pid = ((b1 & 0x1F) << 8) | block[off + 2]
+    afc = (b3 >> 4) & 3
+    pcr = None
+    if (afc & 2) and block[off + 4] >= 7 and (block[off + 5] & 0x10):
+        b = block[off + 6:off + 12]
+        base = ((b[0] << 25) | (b[1] << 17) | (b[2] << 9)
+                | (b[3] << 1) | (b[4] >> 7))
+        ext = ((b[4] & 1) << 8) | b[5]
+        pcr = (off + 4, base * 300 + ext)
+    if not (afc & 1) or not (b1 & 0x40):
+        return pid, None, None, None, None, pcr, None
+    start = off + 4 + (block[off + 4] + 1 if afc & 2 else 0)
+    if (start + 9 > n or block[start] != 0 or block[start + 1] != 0
+            or block[start + 2] != 1):
+        return pid, None, None, None, None, pcr, None
+    flags = (block[start + 7] >> 6) & 3
+    stream_id = block[start + 3]
+    pts_off = start + 9
+    dts_off = start + 14
+    pts, _ = _read_ts_field(block, pts_off) if flags in (2, 3) else (None, 0)
+    dts, _ = _read_ts_field(block, dts_off) if flags == 3 else (None, 0)
+    return (pid,
+            pts_off if pts is not None else None, pts,
+            dts_off if dts is not None else None, dts,
+            pcr, stream_id)
+
+
 # ---------------------------------------------------------------------------
 # 探测
 # ---------------------------------------------------------------------------
 
-def _probe_streams(path: str) -> Tuple[float, List[dict], str]:
-    cmd = [FFPROBE, "-v", "error", "-show_format", "-show_streams", "-of", "json", path]
-    proc = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8",
-                          errors="replace", creationflags=NO_WINDOW, timeout=120)
-    if proc.returncode != 0 or not proc.stdout.strip():
-        raise RuntimeError(proc.stderr.strip() or tr("无法读取媒体信息"))
-    data = __import__("json").loads(proc.stdout)
+def _probe_streams(path: str, raw_json: Optional[dict] = None) -> Tuple[float, List[dict], str]:
+    data = raw_json if raw_json is not None else probe_raw_json(path, timeout=120)
     fmt = data.get("format", {}) or {}
     return (float(fmt.get("duration") or 0),
             list(data.get("streams", []) or []),
@@ -252,9 +317,10 @@ def _detect_issues_uncached(
     path: str,
     progress_cb: Optional[Callable[[int], None]] = None,
     should_stop: Optional[Callable[[], bool]] = None,
+    raw_json: Optional[dict] = None,
 ) -> DetectResult:
     """体检文件（不查缓存），返回问题列表与修复所需数据。只读，不修改源文件。"""
-    declared, streams, format_name = _probe_streams(path)
+    declared, streams, format_name = _probe_streams(path, raw_json=raw_json)
     result = DetectResult(path=path, declared_duration=declared)
     is_ts = "mpegts" in format_name or \
             os.path.splitext(path)[1].lower() in (".ts", ".mts", ".m2ts", ".m2t")
@@ -302,57 +368,73 @@ def _detect_issues_uncached(
     last_tick: dict = {}
     last_cc: dict = {}
     packet_index = 0
-    # 大块读取：逐包 read() 在 500 万包的文件上要 10s+，按块读可降到 2s 左右
-    block_packets = 4096
+    # 大块读取 + 块内零切片快筛：取消检查按块执行（8192 包约 1.5MB，
+    # 响应延迟 <10ms），避免每包 QMutex 加锁与 188B 切片分配。
+    block_packets = 8192
     with open(path, "rb") as fh:
         while True:
+            if should_stop and should_stop():
+                result.edits.clear()
+                return result
             block = fh.read(TS_PACKET_SIZE * block_packets)
             if not block:
                 break
-            for block_pos in range(0, len(block), TS_PACKET_SIZE):
-                pkt = block[block_pos:block_pos + TS_PACKET_SIZE]
-                if len(pkt) < TS_PACKET_SIZE:
-                    break
-                if should_stop and should_stop():
-                    return result
+            n = len(block)
+            block_base = packet_index * TS_PACKET_SIZE
+            for off in range(0, n - TS_PACKET_SIZE + 1, TS_PACKET_SIZE):
                 packet_index += 1
                 if progress_cb and packet_index % 16384 == 0:
                     progress_cb(int(packet_index * 100 / max(1, total_packets)))
 
-                if pkt[0] != 0x47:
+                if block[off] != 0x47:
                     result.sync_errors += 1
                     continue
-                pid, pts_off, pts, dts_off, dts, pcr, stream_id = _parse_packet(pkt)
+                (pid, pts_off, pts, dts_off, dts, pcr,
+                 stream_id) = _fast_parse_packet(block, off, n)
                 if pid < 0:
                     continue
-                if pkt[1] & 0x80:
+                # 顺带记录修复所需的改写位置（文件绝对偏移），让后续修复
+                # 直接使用本清单，不再对全文件做二次逐包解析。
+                if pts_off is not None or dts_off is not None or pcr is not None:
+                    result.edits.append((
+                        packet_index,
+                        block_base + pts_off if pts_off is not None else None, pts,
+                        block_base + dts_off if dts_off is not None else None, dts,
+                        (block_base + pcr[0], pcr[1]) if pcr is not None else None,
+                    ))
+                if block[off + 1] & 0x80:
                     result.tei_errors += 1
-                afc = (pkt[3] >> 4) & 3
-                if afc & 1:
-                    cc = pkt[3] & 0x0F
+                if (block[off + 3] >> 4) & 1:
+                    cc = block[off + 3] & 0x0F
                     prev = last_cc.get(pid)
                     if prev is not None and ((cc - prev) & 0x0F) not in (0, 1):
                         result.cc_jumps += 1
                     last_cc[pid] = cc
 
                 # 时间戳极值用于起点归零与内容时长估算
-                for tick in (pts, dts):
-                    if tick is None:
-                        continue
-                    if result.min_tick is None or tick < result.min_tick:
-                        result.min_tick = tick
-                    if result.max_tick is None or tick > result.max_tick:
-                        result.max_tick = tick
+                if pts is not None:
+                    if result.min_tick is None or pts < result.min_tick:
+                        result.min_tick = pts
+                    if result.max_tick is None or pts > result.max_tick:
+                        result.max_tick = pts
+                if dts is not None:
+                    if result.min_tick is None or dts < result.min_tick:
+                        result.min_tick = dts
+                    if result.max_tick is None or dts > result.max_tick:
+                        result.max_tick = dts
 
                 # 只以视频流 DTS 为基准检测空洞，避免音视频各报一次同一空洞
                 if stream_id is not None and 0xE0 <= stream_id <= 0xEF:
                     key = dts if dts is not None else pts
                     if key is not None:
+                        if result.video_min_key is None or key < result.video_min_key:
+                            result.video_min_key = key
                         prev = last_tick.get(pid)
                         if prev is not None:
                             delta = key - prev
                             if delta > GAP_THRESHOLD:
                                 result.gaps.append((packet_index, delta))
+                                result.gap_tick_positions.append(key)
                                 result.total_gap_ticks += delta
                             elif delta < -NONMONO_THRESHOLD:
                                 result.nonmono_count += 1
@@ -425,18 +507,20 @@ def detect_issues(
     path: str,
     progress_cb: Optional[Callable[[int], None]] = None,
     should_stop: Optional[Callable[[], bool]] = None,
+    raw_json: Optional[dict] = None,
 ) -> DetectResult:
     """体检文件，带结果缓存。
 
     同一文件（路径+大小+mtime+ffprobe 版本）二次体检直接返回缓存结果，
-    进度直接报 100。中途取消的结果不落盘。
+    进度直接报 100。中途取消的结果不落盘。raw_json 为已探测的 ffprobe 原始
+    JSON，传入时不再重复调用 ffprobe。
     """
     cached = _load_detect_cache(path)
     if cached is not None:
         if progress_cb:
             progress_cb(100)
         return cached
-    result = _detect_issues_uncached(path, progress_cb, should_stop)
+    result = _detect_issues_uncached(path, progress_cb, should_stop, raw_json=raw_json)
     # 只有完整扫完（未被用户取消）才写缓存
     if not (should_stop and should_stop()):
         _save_detect_cache(path, result)
@@ -495,53 +579,83 @@ def repair_video(
     total_packets = max(1, total_bytes // TS_PACKET_SIZE)
 
     events = sorted(result.gaps)
-    ei = 0
+    gap_i = 0
     cumulative = 0
     base_shift = result.min_tick or 0
+    edits = result.edits
+    use_edits = bool(edits)
     written = 0
+    last_progress = 0
     tmp_out = output + f".{os.getpid()}.tmp"
     try:
-        block_packets = 4096
+        # 32768 包 ≈ 6.1MB/块，减少文件读写次数；直接读入 bytearray，
+        # 有改写时原地覆盖，避免整块二次拷贝。
+        block_packets = 32768
+        ei = 0
         with open(path, "rb") as fin, open(tmp_out, "wb") as fout:
             while True:
-                block = fin.read(TS_PACKET_SIZE * block_packets)
+                if should_stop and should_stop():
+                    raise InterruptedError(tr("用户取消修复"))
+                block = bytearray(fin.read(TS_PACKET_SIZE * block_packets))
                 if not block:
                     break
-                # 延迟分配：无时间戳改写的块直接整块写回（零额外拷贝）；
-                # 只有真正要改包时才把整块拷进 bytearray 并原地覆盖，避免
-                # 逐包 out += pkt 的追加分配。
-                out: Optional[bytearray] = None
-                for block_pos in range(0, len(block), TS_PACKET_SIZE):
-                    pkt = block[block_pos:block_pos + TS_PACKET_SIZE]
-                    if len(pkt) < TS_PACKET_SIZE:
-                        break
-                    if should_stop and should_stop():
-                        raise InterruptedError(tr("用户取消修复"))
-                    written += 1
-                    if progress_cb and written % 16384 == 0:
-                        progress_cb(int(written * 100 / total_packets))
+                n = len(block)
+                packet_count = n // TS_PACKET_SIZE
+                block_start = written + 1
+                block_end = written + packet_count
 
-                    while ei < len(events) and events[ei][0] <= written:
-                        cumulative += events[ei][1]
+                if use_edits:
+                    # 检测阶段已记录所有含时间戳包的绝对偏移与值，按块直接改写，
+                    # 不再对全文件做二次逐包解析。
+                    while ei < len(edits) and edits[ei][0] < block_start:
                         ei += 1
-                    shift = base_shift + cumulative
-
-                    if shift:
-                        _, pts_off, pts, dts_off, dts, pcr, _ = _parse_packet(pkt)
-                        has_pes = (pts_off is not None and pts is not None) or \
-                                  (dts_off is not None and dts is not None)
-                        if has_pes or pcr:
-                            if out is None:
-                                out = bytearray(block)
+                    k = ei
+                    while k < len(edits) and edits[k][0] <= block_end:
+                        idx, pts_off, pts, dts_off, dts, pcr = edits[k]
+                        while gap_i < len(events) and events[gap_i][0] <= idx:
+                            cumulative += events[gap_i][1]
+                            gap_i += 1
+                        shift = base_shift + cumulative
+                        if shift:
+                            base = (block_start - 1) * TS_PACKET_SIZE
                             if pts_off is not None and pts is not None:
                                 prefix = 3 if dts_off is not None else 2
-                                _write_ts_field(out, block_pos + pts_off, max(0, pts - shift), prefix)
+                                _write_ts_field(block, pts_off - base,
+                                                max(0, pts - shift), prefix)
                             if dts_off is not None and dts is not None:
-                                _write_ts_field(out, block_pos + dts_off, max(0, dts - shift), 1)
-                            if pcr:
+                                _write_ts_field(block, dts_off - base,
+                                                max(0, dts - shift), 1)
+                            if pcr is not None:
                                 af_start, pcr_value = pcr
-                                _write_pcr(out, block_pos + af_start, pcr_value - shift * 300)
-                fout.write(out if out is not None else block)
+                                _write_pcr(block, af_start - base,
+                                           pcr_value - shift * 300)
+                        k += 1
+                    ei = k
+                else:
+                    # 缓存命中或外部构造 DetectResult 时无 edits，回退全量快筛。
+                    for off in range(0, n - TS_PACKET_SIZE + 1, TS_PACKET_SIZE):
+                        pkt_idx = written + 1 + off // TS_PACKET_SIZE
+                        while gap_i < len(events) and events[gap_i][0] <= pkt_idx:
+                            cumulative += events[gap_i][1]
+                            gap_i += 1
+                        shift = base_shift + cumulative
+                        if shift:
+                            (_pid, pts_off, pts, dts_off, dts, pcr,
+                             _stream_id) = _fast_parse_packet(block, off, n)
+                            if pts_off is not None or dts_off is not None or pcr is not None:
+                                if pts_off is not None and pts is not None:
+                                    prefix = 3 if dts_off is not None else 2
+                                    _write_ts_field(block, pts_off, max(0, pts - shift), prefix)
+                                if dts_off is not None and dts is not None:
+                                    _write_ts_field(block, dts_off, max(0, dts - shift), 1)
+                                if pcr is not None:
+                                    af_start, pcr_value = pcr
+                                    _write_pcr(block, af_start, pcr_value - shift * 300)
+                written += packet_count
+                fout.write(block)
+                if progress_cb and written // 16384 > last_progress:
+                    last_progress = written // 16384
+                    progress_cb(min(100, int(written * 100 / total_packets)))
         os.replace(tmp_out, output)
     except Exception:
         try:
@@ -553,3 +667,69 @@ def repair_video(
     if progress_cb:
         progress_cb(100)
     return output
+
+
+def save_repaired_detect_cache(src_result: DetectResult, repaired_path: str) -> None:
+    """修复成功后为新文件写入体检缓存，避免打开修复版时重复全量体检与询问。
+
+    仅保留原结果中不可修复的提示项；可修复项已由本次修复消除。
+    """
+    clean = DetectResult(
+        path=repaired_path,
+        issues=[i for i in src_result.issues if not i.fixable],
+        gaps=[],
+        gap_tick_positions=[],
+        video_min_key=None,
+        min_tick=None,
+        max_tick=None,
+        total_gap_ticks=0,
+        packet_count=src_result.packet_count,
+        sync_errors=src_result.sync_errors,
+        tei_errors=src_result.tei_errors,
+        cc_jumps=src_result.cc_jumps,
+        nonmono_count=src_result.nonmono_count,
+        declared_duration=src_result.declared_duration,
+        content_duration=src_result.content_duration,
+        video_start=0.0,
+        audio_info=list(src_result.audio_info),
+        is_ts=src_result.is_ts,
+    )
+    _save_detect_cache(repaired_path, clean)
+
+
+def remap_keyframes_after_repair(src_path: str, repaired_path: str,
+                                 result: DetectResult) -> bool:
+    """把原文件的关键帧时间点按空洞压缩量映射到修复后文件并写入缓存。
+
+    依赖原文件已存在关键帧缓存；缺少缓存、空洞位置或视频 PTS 基准时返回
+    False，由调用方回退到常规全量扫描，绝不产生偏差的定位数据。
+
+    推导：以空洞检测同源的 video_min_key 为基准，关键帧 tick =
+    video_min_key + t * 90000；修复只压缩空洞并归零起点，新时间 = t - cum /
+    90000，与绝对时间基准无关，仅扣除该帧之前的空洞跳变（B 帧 PTS/DTS 偏移
+    已被同源基准抵消）。
+    """
+    if not result.gaps or len(result.gap_tick_positions) != len(result.gaps) \
+            or result.video_min_key is None:
+        return False
+    times = _load_keyframe_cache(src_path)
+    if not times:
+        return False
+    from bisect import bisect_right
+    from itertools import accumulate
+    ordered = sorted(zip(result.gap_tick_positions,
+                         [delta for _idx, delta in result.gaps]))
+    positions = [pos for pos, _delta in ordered]
+    cum_deltas = list(accumulate(delta for _pos, delta in ordered))
+    base = result.video_min_key
+    remapped: List[float] = []
+    for t in times:
+        tick = base + t * TICK_RATE
+        idx = bisect_right(positions, tick)
+        cum = cum_deltas[idx - 1] if idx else 0
+        remapped.append(max(0.0, t - cum / TICK_RATE))
+    remapped = sorted(set(round(x, 6) for x in remapped))
+    if not remapped:
+        return False
+    _save_keyframe_cache(repaired_path, remapped)
+    return True

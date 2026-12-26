@@ -200,21 +200,32 @@ def _detect_mpeg_audio_layer(path: str, audio_stream: int = 0) -> str:
     return ""
 
 
-def probe_media(path: str, input_index: int = 0) -> MediaSource:
-    """探测文件信息，返回 MediaSource。失败时抛出异常。
+def probe_raw_json(path: str, timeout: int = 60) -> dict:
+    """单次 ffprobe -show_format -show_streams，返回原始 JSON。
 
+    probe_media 与录文件体检使用完全相同的探测命令；打开视频时先取一次
+    raw_json，再分别传给两者，可避免对同一文件重复解复用。
     必须设超时：损坏文件、卡住的网络盘或挂起的 ffprobe 会永久阻塞调用线程；
     在拖放打开路径上还会连带冻结 Windows 资源管理器的 OLE 拖放会话。
     """
     cmd = [FFPROBE, "-v", "error", "-show_format", "-show_streams", "-of", "json", path]
     try:
         proc = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8",
-                              errors="replace", timeout=60, creationflags=NO_WINDOW)
+                              errors="replace", timeout=timeout, creationflags=NO_WINDOW)
     except subprocess.TimeoutExpired as exc:
-        raise RuntimeError(f"读取媒体信息超时（60 秒）：{path}") from exc
+        raise RuntimeError(f"读取媒体信息超时（{timeout} 秒）：{path}") from exc
     if proc.returncode != 0 or not proc.stdout.strip():
         raise RuntimeError(f"无法读取媒体信息：{proc.stderr.strip() or path}")
-    data = json.loads(proc.stdout)
+    return json.loads(proc.stdout)
+
+
+def probe_media(path: str, input_index: int = 0, raw_json: Optional[dict] = None) -> MediaSource:
+    """探测文件信息，返回 MediaSource。失败时抛出异常。
+
+    raw_json 为可选的同文件 probe_raw_json 结果，传入时不再重复调用 ffprobe；
+    不传时行为与旧版本完全一致。
+    """
+    data = raw_json if raw_json is not None else probe_raw_json(path)
 
     fmt = data.get("format", {}) or {}
     duration = _float(fmt.get("duration"))

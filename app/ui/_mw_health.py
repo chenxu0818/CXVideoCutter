@@ -20,12 +20,15 @@ from PySide6.QtWidgets import (
 )
 
 from ..core.exporter import ExportWorker, predicted_output_paths
-from ..core.ffmpeg import format_time, probe_media, probe_version
+from ..core.ffmpeg import (_load_keyframe_cache, format_time, probe_media,
+                           probe_raw_json, probe_version)
 from ..core.i18n import set_language, tr
 from ..core.logger import cleanup_old_logs, log_error, log_info
 from ..core.models import Chapter, MediaSource, Segment
 from ..core.paths import native_path
-from ..core.repair import available_output, cached_detect_result
+from ..core.repair import (available_output, cached_detect_result,
+                           log_detect_result, remap_keyframes_after_repair,
+                           save_repaired_detect_cache)
 from ..core.settings import AppSettings, default_output_dir
 from ..core.taskbar_progress import TaskbarProgress
 from ..core.theme import apply_theme, palette
@@ -98,15 +101,17 @@ class HealthMixin:
         return holder["done"], holder["error"] or holder["value"]
 
 
-    def _check_and_repair_on_open(self, path: str, result=None) -> tuple[str, bool]:
+    def _check_and_repair_on_open(self, path: str, result=None,
+                                  raw_json=None) -> tuple[str, bool]:
         """打开前体检；result 非 None 时复用已有体检结果（缓存命中）。
 
+        raw_json 为打开视频时已取得的 ffprobe 原始结果，避免体检重复探测。
         用户确认修复则生成新文件并返回其路径。返回 (路径, 是否修复过)。
         """
         from .repair_worker import RepairWorker
         if result is None:
             dlg = RepairProgressDialog(os.path.basename(path), "detect", self)
-            worker = RepairWorker("detect", path, parent=self)
+            worker = RepairWorker("detect", path, probe_data=raw_json, parent=self)
             done, result = self._run_repair_worker(worker, dlg, worker.detected)
             if not done or result is None:
                 return path, False
@@ -129,6 +134,8 @@ class HealthMixin:
                 return path, False
             show_warning(self, tr("修复失败"), str(value2 or tr("修复过程中出现错误")))
             return path, False
+        save_repaired_detect_cache(result, value2)
+        remap_keyframes_after_repair(path, value2, result)
         log_info(f"录制文件已修复: {path} -> {value2}")
         show_info(self, tr("修复完成"),
                   tr("已生成修复后的文件：\n{path}\n\n软件将打开修复后的版本。")
@@ -166,6 +173,8 @@ class HealthMixin:
             if not worker2._cancelled():
                 show_warning(self, tr("修复失败"), str(value2 or tr("修复过程中出现错误")))
             return
+        save_repaired_detect_cache(result, value2)
+        remap_keyframes_after_repair(path, value2, result)
         log_info(f"主动修复录制文件: {path} -> {value2}")
         show_info(self, tr("修复完成"),
                   tr("已生成修复后的文件：\n{path}").format(path=value2))
@@ -185,7 +194,8 @@ class HealthMixin:
         path = native_path(path)
         log_info(f"打开视频: {path}")
         try:
-            source = probe_media(path, 0)
+            raw_probe = probe_raw_json(path)
+            source = probe_media(path, 0, raw_json=raw_probe)
             if not source.video_streams():
                 raise RuntimeError(tr("文件中未找到可用轨道"))
         except Exception as exc:
@@ -200,6 +210,7 @@ class HealthMixin:
         if cached is not None:
             do_check = True
             log_info(f"体检缓存命中，跳过询问: {path} -> 问题数 {len(cached.issues)}")
+            log_detect_result(cached, "体检缓存")
         else:
             do_check = ask_yes_no(
                 self,
@@ -210,7 +221,8 @@ class HealthMixin:
             log_info(f"体检询问结果: {path} -> {'检测' if do_check else '跳过'}")
         if do_check:
             try:
-                new_path, repaired = self._check_and_repair_on_open(path, detect_result)
+                new_path, repaired = self._check_and_repair_on_open(
+                    path, detect_result, raw_json=None if detect_result is not None else raw_probe)
             except Exception as exc:
                 log_error(f"录制文件体检失败: {path} - {exc}")
                 new_path, repaired = path, False
@@ -227,6 +239,9 @@ class HealthMixin:
             self._stop_and_wait(self._key_loader)
 
         # 模态扫描关键帧：扫描期间不允许操作软件；点「停止」则取消打开。
+        key_started = time.monotonic()
+        key_cache_hit = _load_keyframe_cache(path) is not None
+        log_info(f"[关键帧] 开始扫描: {path} 缓存命中={key_cache_hit}")
         dlg = ScanProgressDialog(os.path.basename(path), self)
         loader = KeyframeLoader(path, source.duration, self)
         result: dict = {"frames": None}
@@ -254,8 +269,11 @@ class HealthMixin:
             self._active_scan_loader = None
         if result["frames"] is None:
             # 用户点了「停止」：取消扫描并放弃打开（界面保持打开前的状态）
+            log_info(f"[关键帧] 扫描已取消: {path} 耗时 {time.monotonic() - key_started:.2f}s")
             log_info(f"取消打开视频: {path}")
             return
+        log_info(f"[关键帧] 扫描结束: {path} 耗时 {time.monotonic() - key_started:.2f}s "
+                 f"关键帧数 {len(result['frames'])} 缓存命中={key_cache_hit}")
 
         self.player.stop()
         self._video_page_ready = False

@@ -34,7 +34,8 @@ def log(message: str, level: str = "INFO") -> None:
     try:
         directory = log_dir()
         os.makedirs(directory, exist_ok=True)
-        line = f"{datetime.datetime.now():%Y-%m-%d %H:%M:%S} [{level}] {message}\n"
+        now = datetime.datetime.now()
+        line = f"{now:%Y-%m-%d %H:%M:%S}.{now.microsecond // 1000:03d} [{level}] {message}\n"
         with _LOCK:
             with open(current_log_path(), "a", encoding="utf-8") as f:
                 f.write(line)
