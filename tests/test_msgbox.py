@@ -88,6 +88,35 @@ class TestMsgBox(unittest.TestCase):
         msgbox.ask_download_or_skip(None, "v9.9.9")
         self.assertEqual(observed, [True] * 5)
 
+    def test_export_done_dialog_centered(self):
+        """回归：QMessageBox 在 exec 前尺寸未定，长文本导出完成弹窗必须居中到父窗口。"""
+        from PySide6.QtWidgets import QWidget
+        parent = QWidget()
+        parent.resize(1000, 700)
+        parent.move(80, 60)
+        parent.show()
+        self.addCleanup(lambda: (parent.hide(), parent.deleteLater()))
+        holder = {"delta": None}
+        original = msgbox._exec_and_destroy
+
+        def patched(box: QMessageBox):
+            def inspect_and_click():
+                pc = parent.frameGeometry().center()
+                bc = box.frameGeometry().center()
+                holder["delta"] = (abs(bc.x() - pc.x()), abs(bc.y() - pc.y()))
+                box.buttons()[0].click()
+
+            QTimer.singleShot(0, inspect_and_click)
+            return original(box)
+
+        msgbox._exec_and_destroy = patched
+        self.addCleanup(setattr, msgbox, "_exec_and_destroy", original)
+        text = "导出完成：\n" + "\n".join(f"D:\\videos\\export_{i:02d}.ts" for i in range(4))
+        msgbox.show_info(parent, "完成", text)
+        self.assertIsNotNone(holder["delta"])
+        self.assertLessEqual(holder["delta"][0], 3)
+        self.assertLessEqual(holder["delta"][1], 3)
+
 
 if __name__ == "__main__":
     unittest.main()

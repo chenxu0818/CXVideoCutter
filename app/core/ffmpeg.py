@@ -336,10 +336,13 @@ def _run_cancellable(
 
 def _probe_keyframes_from_packets(
     path: str, should_stop=None, proc_box=None, progress_cb=None, duration: float = 0.0,
+    start_time: float = 0.0, on_keyframe=None,
 ) -> List[float]:
     """方式一：通过 packet flags 读取关键帧（最快）。
 
-    progress_cb 按已扫描到的 pts 相对跨度 / duration 上报 0~1 进度。
+    progress_cb 按已扫描到的 pts 相对跨度 / duration 上报 0~1 进度；
+    on_keyframe 在顺序读到每个关键帧时立即回调归一化后的时间点，供下游
+    流水线（如广告检测）边扫边用，无需等待全片扫描结束。
     """
     cmd = [
         FFPROBE, "-v", "error", "-select_streams", "v:0",
@@ -350,13 +353,19 @@ def _probe_keyframes_from_packets(
     last_report = [0.0]
 
     def on_line(line: str) -> None:
-        if progress_cb is None or duration <= 0:
-            return
         parts = line.strip().split(",")
         if not parts:
             return
         t = _float(parts[0], -1)
         if t < 0:
+            return
+        if on_keyframe is not None:
+            flags = next((p.strip() for p in parts[1:] if "K" in p and len(p.strip()) <= 8), "")
+            if "K" in flags:
+                nt = round(t - start_time, 6)
+                if nt >= 0:
+                    on_keyframe(nt)
+        if progress_cb is None or duration <= 0:
             return
         if not first_pts:
             first_pts.append(t)
@@ -367,7 +376,9 @@ def _probe_keyframes_from_packets(
         frac = (t - first_pts[0]) / duration
         progress_cb(max(0.0, min(1.0, frac)))
 
-    output = _run_cancellable(cmd, 180, should_stop, proc_box, line_cb=on_line)
+    # 冷扫描大文件（20GB+）并与其他读盘任务重叠时可能超过 180s，
+    # 超时只作兜底；取消由 should_stop 协作式完成，故给足 600s。
+    output = _run_cancellable(cmd, 600, should_stop, proc_box, line_cb=on_line)
     times: List[float] = []
     for line in output.splitlines():
         line = line.strip()
@@ -505,7 +516,8 @@ def _save_keyframe_cache(path: str, times: List[float]) -> None:
 
 def get_keyframes(path: str, should_stop=None, proc_box=None,
                   max_count: int = 0, progress_cb=None,
-                  duration: float = 0.0) -> List[float]:
+                  duration: float = 0.0,
+                  on_partial=None) -> List[float]:
     """读取视频流关键帧时间点（升序），带多种探测方式兜底。
 
     should_stop 返回 True 时立即 kill 子进程并返回空列表；proc_box 用于
@@ -520,6 +532,8 @@ def get_keyframes(path: str, should_stop=None, proc_box=None,
     if cached is not None:
         if progress_cb is not None:
             progress_cb(1.0)
+        if on_partial is not None:
+            on_partial(list(cached))
         if max_count > 0 and len(cached) > max_count:
             step = (len(cached) - 1) / float(max_count - 1)
             return [cached[int(round(i * step))] for i in range(max_count)]
@@ -527,21 +541,38 @@ def get_keyframes(path: str, should_stop=None, proc_box=None,
 
     if should_stop is not None and should_stop():
         return []
+    # 归一化基准提前取得：TS 广播流的 PTS 可能从很大的非零基准开始，
+    # 扫描期间流式吐出的关键帧也必须是减掉 start_time 后的 0 基时间。
+    start = probe_stream_start_time(path)
+    partial = {"last": -1.0, "buf": []}
+
+    def _emit_partial(t: float) -> None:
+        if t <= partial["last"]:
+            return
+        partial["last"] = t
+        partial["buf"].append(t)
+        if len(partial["buf"]) >= 128:
+            on_partial(partial["buf"])
+            partial["buf"] = []
+
     times = _probe_keyframes_from_packets(
         path, should_stop, proc_box, progress_cb=progress_cb, duration=duration,
+        start_time=start, on_keyframe=_emit_partial if on_partial is not None else None,
     )
     if not times and not (should_stop and should_stop()):
         times = _probe_keyframes_from_frames(path, should_stop, proc_box)
     if should_stop is not None and should_stop():
         return []
-    # 归一化：TS 广播流的 PTS 可能从很大的非零基准开始，减掉 start_time
-    start = probe_stream_start_time(path)
     if start > 0:
         times = [t - start for t in times if t >= start - 1e-6]
     times = sorted(set(round(t, 6) for t in times if t >= 0))
     # 首帧通常为关键帧；若探测结果缺失则补上，保证能定位到开头
     if times and times[0] > 0.02:
         times.insert(0, 0.0)
+    if on_partial is not None:
+        tail = [t for t in times if t > partial["last"]]
+        if tail:
+            on_partial(tail)
     if times:
         _save_keyframe_cache(path, times)
     if max_count > 0 and len(times) > max_count:

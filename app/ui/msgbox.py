@@ -7,7 +7,7 @@ Qt 的 QMessageBox.information()/warning()/about() 静态方法会使用 Qt 自�
 
 from __future__ import annotations
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QEvent, QObject, Qt, QTimer
 from PySide6.QtWidgets import QApplication, QDialogButtonBox, QMessageBox, QWidget
 
 from ..core.i18n import tr
@@ -42,6 +42,12 @@ def center_dialog(dialog: QWidget) -> None:
     Qt 默认只对部分对话框自动居中，多屏或父窗口移动后容易偏移。统一在
     exec()/show() 之前显式居中，并限制在屏幕可用区域内。
     """
+    # 关键：QMessageBox 在未 show() 前 frameGeometry() 仍是默认 100x30，
+    # 直接用它算中心会在 exec() 展开为真实尺寸后向右下偏移（长文本尤明显）。
+    # 先按布局调整尺寸，再由 Show 事件后的 _CenterOnShowFilter 精确复核一次。
+    if not dialog.isVisible():
+        dialog.ensurePolished()
+        dialog.adjustSize()
     parent = dialog.parentWidget()
     screen = dialog.screen() or QApplication.primaryScreen()
     if parent is not None and parent.isVisible():
@@ -67,6 +73,20 @@ class CenterOnShow:
         center_dialog(self)
 
 
+class _CenterOnShowFilter(QObject):
+    """QMessageBox 显示事件后的二次居中：此时 frameGeometry 已含标题栏与真实尺寸。"""
+
+    def eventFilter(self, obj, event) -> bool:
+        if event.type() == QEvent.Type.Show:
+            def _recenter():
+                try:
+                    center_dialog(obj)
+                except RuntimeError:
+                    pass
+            QTimer.singleShot(0, _recenter)
+        return False
+
+
 def _exec_and_destroy(box: QMessageBox):
     """运行模态框并立即销毁，返回用户点击的按钮。
 
@@ -80,6 +100,7 @@ def _exec_and_destroy(box: QMessageBox):
     # 所有按钮已添加完毕，再兜底居中一次（防止 addButton/模态切换重置布局）
     _center_buttons(box)
     center_dialog(box)
+    box.installEventFilter(_CenterOnShowFilter(box))
     box.exec()
     clicked = box.clickedButton()
     box.hide()

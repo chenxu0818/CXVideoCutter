@@ -64,3 +64,6 @@ class ScanProgressDialog(CenterOnShow, QDialog):
 
     def set_progress(self, value: int) -> None:
         self.bar.setValue(max(0, min(100, int(value))))
+
+    def set_stage(self, text: str) -> None:
+        self.label.setText(text)

@@ -79,6 +79,7 @@ class MainWindow(HealthMixin, PlaybackMixin, EditorMixin, ExportMixin, SettingsM
         self.out_point = 0.0
         self._next_segment_id = 0
         self._key_loader: KeyframeLoader | None = None
+        self._ad_worker = None
         self._active_scan_loader = None
         self._active_worker = None
         self._thumb_loader = ThumbnailLoader(self)
@@ -396,6 +397,7 @@ class MainWindow(HealthMixin, PlaybackMixin, EditorMixin, ExportMixin, SettingsM
             tr("时间轴（单击定位，拖拽选择片段，Ctrl+滚轮或双指捏合缩放，双指滑动快进）")
         )
         self.timeline.seekRequested.connect(self.seek)
+        self.timeline.adSeekRequested.connect(self.seek)
         self.timeline.segmentCreated.connect(self.add_segment)
         controls_layout.addWidget(self.timeline, 0)
 
@@ -761,7 +763,8 @@ class MainWindow(HealthMixin, PlaybackMixin, EditorMixin, ExportMixin, SettingsM
         for loader in (self._thumb_loader, self._preview_loader, self._filmstrip_loader):
             loader.stop()
             loader.wait(2000)
-        for thread in (self._active_worker, self._active_scan_loader, self._key_loader):
+        for thread in (self._active_worker, self._active_scan_loader, self._key_loader,
+                       self._ad_worker):
             self._stop_and_wait(thread)
         if self._worker and self._worker.isRunning():
             self._worker.cancel()

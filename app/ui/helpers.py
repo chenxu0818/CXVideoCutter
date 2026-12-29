@@ -136,6 +136,7 @@ class KeyframeLoader(QThread):
     """后台扫描关键帧，支持协作式取消与进度上报。"""
 
     finished_load = Signal(list)
+    keyframes_partial = Signal(list)  # 顺序扫描中增量吐出已确认的关键帧
     progress = Signal(int)  # 0~100
 
     def __init__(self, path: str, duration: float = 0.0, parent=None):
@@ -165,9 +166,14 @@ class KeyframeLoader(QThread):
         def on_progress(frac: float) -> None:
             self.progress.emit(int(max(0.0, min(1.0, frac)) * 100))
 
+        def on_partial(delta: list) -> None:
+            if not self._cancelled() and delta:
+                self.keyframes_partial.emit(delta)
+
         frames = get_keyframes(
             self.path, should_stop=self._cancelled, proc_box=self._proc_box,
             progress_cb=on_progress, duration=self.duration,
+            on_partial=on_partial,
         )
         if not self._cancelled():
             self.progress.emit(100)

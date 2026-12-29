@@ -19,6 +19,7 @@ from PySide6.QtWidgets import (
     QStackedWidget, QToolBar, QVBoxLayout, QWidget,
 )
 
+from ..core.ad_detect import cached_ad_starts
 from ..core.exporter import ExportWorker, predicted_output_paths
 from ..core.ffmpeg import (_load_keyframe_cache, format_time, probe_media,
                            probe_raw_json, probe_version)
@@ -34,6 +35,7 @@ from ..core.taskbar_progress import TaskbarProgress
 from ..core.theme import apply_theme, palette
 from ..core.ui_scale import ui_px
 from ..version import APP_VERSION_TAG
+from .ad_worker import AdDetectWorker
 from .app_icon import app_icon
 from .export_dialog import ExportDialog
 from .export_panel import ExportPanel
@@ -234,41 +236,95 @@ class HealthMixin:
                     log_error(f"修复后文件读取失败，保持打开原文件: {new_path} - {exc}")
                     show_warning(self, tr("提示"), str(exc))
 
-        # 先停掉上一次的扫描线程
+        # 先停掉上一次的扫描线程与广告线程
         if self._key_loader:
             self._stop_and_wait(self._key_loader)
+        self._stop_and_wait(self._ad_worker)
+        self._ad_worker = None
 
-        # 模态扫描关键帧：扫描期间不允许操作软件；点「停止」则取消打开。
+        # 统一门控：关键帧扫描按时间顺序增量产出，广告检测边收边判；
+        # 两条流水线都结束才关闭进度弹窗，保证视频打开时标记条已就绪。
+        ad_cached = cached_ad_starts(path)
+        if ad_cached is not None:
+            log_info(f"[广告] 缓存命中: {path} 起点数 {len(ad_cached)}")
+        gate = {"keyframes_done": False, "ad_done": ad_cached is not None,
+                "starts": list(ad_cached or []), "cancelled": False}
         key_started = time.monotonic()
         key_cache_hit = _load_keyframe_cache(path) is not None
         log_info(f"[关键帧] 开始扫描: {path} 缓存命中={key_cache_hit}")
         dlg = ScanProgressDialog(os.path.basename(path), self)
+        dlg.set_stage(tr("正在扫描关键帧…") if ad_cached is not None
+                      else tr("正在扫描关键帧并识别广告…"))
         loader = KeyframeLoader(path, source.duration, self)
         result: dict = {"frames": None}
+        ad_worker: AdDetectWorker | None = None
+
+        def _finish_gate() -> None:
+            if gate["keyframes_done"] and gate["ad_done"] and not gate["cancelled"]:
+                dlg.set_progress(100)
+                dlg.accept()
 
         def on_progress(value: int) -> None:
-            dlg.set_progress(value)
+            dlg.set_progress(min(90, int(value * 0.9)))
+
+        def on_partial(delta: List[float]) -> None:
+            if ad_worker is not None:
+                ad_worker.feed(delta)
 
         def on_finished(frames: List[float]) -> None:
             result["frames"] = frames
-            dlg.accept()
+            gate["keyframes_done"] = True
+            if ad_worker is not None:
+                if not gate["ad_done"]:
+                    dlg.set_stage(tr("正在识别广告角标…"))
+                    dlg.set_progress(90)
+                ad_worker.finish()
+            _finish_gate()
+
+        def on_ad_done(starts: List[float]) -> None:
+            gate["starts"] = list(starts)
+            gate["ad_done"] = True
+            _finish_gate()
+
+        def on_ad_failed(message: str) -> None:
+            log_info(f"[广告] 未启用: {path} - {message}")
+            gate["starts"] = []
+            gate["ad_done"] = True
+            _finish_gate()
 
         def on_stopped() -> None:
+            gate["cancelled"] = True
             loader.stop()
+            if ad_worker is not None:
+                ad_worker.stop()
 
         dlg.stopped.connect(on_stopped)
         dlg.rejected.connect(on_stopped)   # 点标题栏 X 关闭也算取消
         loader.progress.connect(on_progress)
+        loader.keyframes_partial.connect(on_partial)
         loader.finished_load.connect(on_finished)
+        if ad_cached is None:
+            videos = source.video_streams()
+            width = videos[0].width if videos and videos[0].width else 1920
+            height = videos[0].height if videos and videos[0].height else 1080
+            ad_worker = AdDetectWorker(path, width, height, self)
+            ad_worker.finished_detect.connect(on_ad_done)
+            ad_worker.failed.connect(on_ad_failed)
+            self._ad_worker = ad_worker
+            ad_worker.start()
+
         self._active_scan_loader = loader
         try:
             loader.start()
-            dlg.exec()   # 模态，阻塞直到扫描完成或用户点「停止」
+            dlg.exec()   # 模态，阻塞直到关键帧与广告都完成或用户点「停止」
         finally:
             self._stop_and_wait(loader)
+            if ad_worker is not None:
+                self._stop_and_wait(ad_worker, 5000)
             self._active_scan_loader = None
-        if result["frames"] is None:
-            # 用户点了「停止」：取消扫描并放弃打开（界面保持打开前的状态）
+            self._ad_worker = None
+        if result["frames"] is None or gate["cancelled"]:
+            # 用户点了「停止」：取消两条流水线并放弃打开（界面保持打开前的状态）
             log_info(f"[关键帧] 扫描已取消: {path} 耗时 {time.monotonic() - key_started:.2f}s")
             log_info(f"取消打开视频: {path}")
             return
@@ -306,4 +362,5 @@ class HealthMixin:
 
         # 扫描已完成，直接应用结果（不再异步启动 loader）
         self._key_loader = loader
+        self.timeline.setAdMarkers(gate["starts"])
         self._on_keyframes(result["frames"])

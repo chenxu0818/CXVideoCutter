@@ -16,6 +16,7 @@ from ..core.ffmpeg import format_time
 from ..core.i18n import tr
 from ..core.models import Segment
 from ..core.theme import palette
+from .ad_marker_bar import AdMarkerBar
 
 
 TICK_STEPS = [0.05, 0.1, 0.2, 0.5, 1, 2, 5, 10, 15, 30, 60, 120, 300, 600, 1800, 3600]
@@ -28,6 +29,7 @@ class _Canvas(QWidget):
     segmentCreated = Signal(float, float)
     positionChanged = Signal(float)   # 鼠标当前位置（预留信号，当前无界面消费）
     zoomChanged = Signal()
+    viewChanged = Signal()            # 缩放/平移变化，供广告起点标记条同步重绘
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -62,6 +64,7 @@ class _Canvas(QWidget):
     def set_offset(self, seconds: float) -> None:
         self.offset = max(0.0, min(seconds, max(0.0, self.duration - self.visible)))
         self.update()
+        self.viewChanged.emit()
 
     def set_zoom(self, zoom: float, anchor_t: float | None = None) -> None:
         old_visible = self.visible
@@ -72,6 +75,7 @@ class _Canvas(QWidget):
                                    max(0.0, self.duration - self.visible)))
         self.update()
         self.zoomChanged.emit()
+        self.viewChanged.emit()
 
     def event(self, event: QEvent) -> bool:  # noqa: N802
         """处理 macOS 触控板原生手势：捏合缩放、双指横向滑动快进/定位。"""
@@ -231,6 +235,7 @@ class Timeline(QWidget):
     """带水平滚动条的时间轴组件。"""
 
     seekRequested = Signal(float)
+    adSeekRequested = Signal(float)
     segmentCreated = Signal(float, float)
     positionChanged = Signal(float)
 
@@ -241,14 +246,18 @@ class Timeline(QWidget):
         layout.setSpacing(2)
 
         self.canvas = _Canvas(self)
+        self.ad_bar = AdMarkerBar(self.canvas, self)
         self.scroll = QScrollBar(Qt.Orientation.Horizontal, self)
         layout.addWidget(self.canvas)
+        layout.addWidget(self.ad_bar)
         layout.addWidget(self.scroll)
 
         self.canvas.seekRequested.connect(self.seekRequested.emit)
         self.canvas.segmentCreated.connect(self.segmentCreated.emit)
         self.canvas.positionChanged.connect(self.positionChanged.emit)
         self.canvas.zoomChanged.connect(self._sync_scroll)
+        self.canvas.viewChanged.connect(self.ad_bar.update)
+        self.ad_bar.adSeekRequested.connect(self.adSeekRequested.emit)
         self.scroll.valueChanged.connect(self._on_scroll)
 
         self._updating = False
@@ -257,6 +266,7 @@ class Timeline(QWidget):
         if self._updating:
             return
         self.canvas.set_offset(value / 1000.0)
+        self.ad_bar.update()
 
     def _sync_scroll(self) -> None:
         self._updating = True
@@ -273,8 +283,13 @@ class Timeline(QWidget):
         self.canvas.zoom = 1.0
         self.canvas.offset = 0.0
         self.canvas.playhead = 0.0
+        self.ad_bar.clear()
         self._sync_scroll()
         self.canvas.update()
+
+    def setAdMarkers(self, starts: List[float]) -> None:  # noqa: N802
+        self.ad_bar.setStarts(starts)
+        self.ad_bar.update()
 
     def setSegments(self, segments: List[Segment]) -> None:  # noqa: N802
         self.canvas.segments = segments
