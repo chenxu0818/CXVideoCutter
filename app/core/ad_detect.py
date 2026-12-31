@@ -33,7 +33,7 @@ from typing import Callable, List, Optional, Sequence, Tuple
 from PySide6.QtGui import QImage
 
 from .cleanup import cache_subdir
-from .ffmpeg import FFMPEG, NO_WINDOW
+from .ffmpeg import FFMPEG, NO_WINDOW, PROC_BOX_LOCK
 from .logger import log_info
 
 # 广告检测需启动上千次 ffmpeg 进程，源码环境优先使用项目内置精简版（与打包 EXE
@@ -374,29 +374,37 @@ def _crop_filter(width: int, height: int) -> str:
 
 def extract_roi_gray(path: str, t: float, crop_filter: str,
                      proc_box: Optional[list] = None) -> Optional[bytes]:
-    """抽取单个时间点的右上角 ROI 灰度字节（168x88），失败返回 None。"""
+    """抽取单个时间点的右上角 ROI 灰度字节（208x128），失败返回 None。"""
     cmd = [AD_FFMPEG, "-v", "error", "-ss", str(max(0, int(t))), "-i", path,
            "-frames:v", "1", "-vf", crop_filter,
            "-f", "image2", "-vcodec", "mjpeg", "-update", "1", "pipe:1"]
+    proc = None
     try:
         proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                                 creationflags=NO_WINDOW)
         if proc_box is not None:
-            proc_box.append(proc)
+            with PROC_BOX_LOCK:
+                proc_box.append(proc)
         try:
             data, _ = proc.communicate(timeout=30)
         finally:
             if proc_box is not None:
-                try:
-                    proc_box.remove(proc)
-                except ValueError:
-                    pass
+                with PROC_BOX_LOCK:
+                    try:
+                        proc_box.remove(proc)
+                    except ValueError:
+                        pass
     except (OSError, subprocess.TimeoutExpired):
+        if proc is not None and proc.poll() is None:
+            try:
+                proc.kill()
+            except OSError:
+                pass
         return None
     if not data:
         return None
     image = QImage.fromData(data)
-    if image.isNull():
+    if image.isNull() or image.width() < ROI_W or image.height() < ROI_H:
         return None
     if image.format() != QImage.Format.Format_Grayscale8:
         image = image.convertToFormat(QImage.Format.Format_Grayscale8)
@@ -612,9 +620,11 @@ class AdStreamDetector:
         self._dispatch(limit)
         with self.lock:
             futures = list(self.futures)
-        for f in futures:
-            f.result()
-        self.executor.shutdown(wait=True)
+        try:
+            for f in futures:
+                f.result()
+        finally:
+            self.executor.shutdown(wait=True)
         if self.cancelled or self._stopped():
             return []
         with self.lock:

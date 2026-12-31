@@ -298,10 +298,19 @@ def _fast_parse_packet(block: bytes, off: int, n: int):
 # 探测
 # ---------------------------------------------------------------------------
 
+def _safe_float(value, default: float = 0.0) -> float:
+    """ffprobe 对未知时长/时间戳常返回 'N/A'，避免直接 float() 抛 ValueError。"""
+    try:
+        result = float(value)
+    except (TypeError, ValueError):
+        return default
+    return result if result == result and abs(result) != float("inf") else default
+
+
 def _probe_streams(path: str, raw_json: Optional[dict] = None) -> Tuple[float, List[dict], str]:
     data = raw_json if raw_json is not None else probe_raw_json(path, timeout=120)
     fmt = data.get("format", {}) or {}
-    return (float(fmt.get("duration") or 0),
+    return (_safe_float(fmt.get("duration")),
             list(data.get("streams", []) or []),
             str(fmt.get("format_name", "")))
 
@@ -332,17 +341,17 @@ def _detect_issues_uncached(
         return result
 
     v = video[0]
-    video_start = float(v.get("start_time") or 0)
+    video_start = _safe_float(v.get("start_time"))
     result.video_start = video_start
     for idx, a in enumerate(audios):
         result.audio_info.append((
             idx,
-            float(a.get("start_time") or 0),
-            float(a.get("duration") or 0),
+            _safe_float(a.get("start_time")),
+            _safe_float(a.get("duration")),
         ))
 
     # 音轨明显短于视频：内容已丢失，无法无损修复
-    video_duration = float(v.get("duration") or declared or 0)
+    video_duration = _safe_float(v.get("duration"), declared) or declared
     for idx, a_start, a_dur in result.audio_info:
         if video_duration > 30 and a_dur > 0 and video_duration - a_dur > 30:
             result.issues.append(Issue(

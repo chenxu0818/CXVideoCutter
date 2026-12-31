@@ -82,3 +82,5 @@ class RepairWorker(QThread):
             if not self._cancelled():
                 log_error(f"[{tag}] 失败: {self.path} - {exc} "
                           f"耗时 {time.monotonic() - started:.2f}s")
+                # 必须通知模态进度弹窗退出，否则 dlg.exec() 永久卡死
+                self.failed.emit(str(exc))

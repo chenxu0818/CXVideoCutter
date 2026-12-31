@@ -4,11 +4,13 @@ from __future__ import annotations
 
 import json
 import os
+import queue
 import re
 import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from typing import List, Optional, Tuple
@@ -20,6 +22,24 @@ from .models import MediaSource, StreamInfo
 
 # 不弹出控制台窗口（Windows）
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
+
+# 所有取消路径共享的 proc_box 锁：扫描线程、广告 8 线程池、stop() 快照
+# 可能同时读写同一个列表，必须统一加锁避免并发修改异常或漏杀子进程。
+PROC_BOX_LOCK = threading.Lock()
+
+
+def kill_proc_box(proc_box: Optional[list]) -> None:
+    """线程安全地快照并终止 proc_box 中的全部子进程。"""
+    if proc_box is None:
+        return
+    with PROC_BOX_LOCK:
+        procs = list(proc_box)
+    for proc in procs:
+        if proc.poll() is None:
+            try:
+                proc.kill()
+            except OSError:
+                pass
 
 
 # ---------------------------------------------------------------------------
@@ -298,26 +318,56 @@ def _run_cancellable(
     except OSError:
         return ""
     if proc_box is not None:
-        proc_box.append(proc)
+        with PROC_BOX_LOCK:
+            proc_box.append(proc)
     lines: List[str] = []
     deadline = time.monotonic() + timeout
+    timed_out = [False]
+    done = threading.Event()
+    line_q: "queue.Queue[Optional[str]]" = queue.Queue(maxsize=4096)
+
+    def _reader() -> None:
+        """在守护线程中阻塞读 stdout，使主线程能准确执行 deadline。"""
+        try:
+            assert proc.stdout is not None
+            for line in proc.stdout:
+                while not done.is_set():
+                    try:
+                        line_q.put(line, timeout=0.1)
+                        break
+                    except queue.Full:
+                        continue
+                if done.is_set():
+                    return
+        except (OSError, ValueError):
+            pass
+        finally:
+            try:
+                line_q.put_nowait(None)
+            except queue.Full:
+                pass
+
+    reader = threading.Thread(target=_reader, daemon=True)
+    reader.start()
     try:
-        assert proc.stdout is not None
-        for line in proc.stdout:
+        while True:
             if should_stop is not None and should_stop():
+                break
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                timed_out[0] = True
+                break
+            try:
+                line = line_q.get(timeout=min(0.1, remaining))
+            except queue.Empty:
+                continue
+            if line is None:
                 break
             lines.append(line)
             if line_cb is not None:
                 line_cb(line)
-            if time.monotonic() > deadline:
-                break
-    except OSError:
-        pass
     finally:
-        try:
-            proc.stdout.close()
-        except (OSError, AttributeError):
-            pass
+        done.set()
         if proc.poll() is None:
             try:
                 proc.kill()
@@ -327,9 +377,16 @@ def _run_cancellable(
             proc.wait(timeout=5)
         except (subprocess.TimeoutExpired, OSError):
             pass
-        if proc_box is not None and proc in proc_box:
-            proc_box.remove(proc)
-    if should_stop is not None and should_stop():
+        try:
+            proc.stdout.close()
+        except (OSError, AttributeError):
+            pass
+        if proc_box is not None:
+            with PROC_BOX_LOCK:
+                if proc in proc_box:
+                    proc_box.remove(proc)
+    # 超时返回空串：绝不把截断结果当作完整关键帧表写入缓存
+    if timed_out[0] or (should_stop is not None and should_stop()):
         return ""
     return "".join(lines)
 
@@ -789,12 +846,19 @@ def extract_keyframes_parallel(
         return results
     os.makedirs(out_dir, exist_ok=True)
     max_workers = min(9, len(valid))
-    procs_lock = __import__("threading").Lock()
+
+    def _remove_stale(p: str) -> None:
+        """抽帧前清掉上一轮残留文件，防止「存在且非空」误判为本次成功。"""
+        try:
+            os.remove(p)
+        except OSError:
+            pass
 
     def extract_one(idx: int, t: float):
         if should_stop is not None and should_stop():
             return idx, ""
         out = os.path.join(out_dir, f"{prefix}_{idx:03d}.jpg")
+        _remove_stale(out)
         cmd = [
             FFMPEG, "-v", "error", "-y",
             "-ss", f"{max(0.0, t):.6f}", "-i", path,
@@ -810,7 +874,7 @@ def extract_keyframes_parallel(
             )
         except OSError:
             return idx, ""
-        with procs_lock:
+        with PROC_BOX_LOCK:
             if proc_box is not None:
                 proc_box.append(proc)
         try:
@@ -827,7 +891,7 @@ def extract_keyframes_parallel(
                     pass
             ok = False
         finally:
-            with procs_lock:
+            with PROC_BOX_LOCK:
                 if proc_box is not None and proc in proc_box:
                     proc_box.remove(proc)
         return idx, out if ok else ""
@@ -853,6 +917,7 @@ def extract_keyframes_parallel(
             break
         t = times[idx]
         out = os.path.join(out_dir, f"{prefix}_{idx:03d}.jpg")
+        _remove_stale(out)
         cmd = [
             FFMPEG, "-v", "error", "-y",
             "-ss", f"{max(0.0, t):.6f}", "-i", path, "-frames:v", "1",

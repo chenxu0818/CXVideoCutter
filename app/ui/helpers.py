@@ -14,7 +14,7 @@ from PySide6.QtWidgets import QLineEdit, QSizePolicy, QWidget
 
 from ..core.cleanup import cache_subdir
 from ..core.ui_scale import ui_px
-from ..core.ffmpeg import extract_frame, format_time, get_keyframes, parse_time
+from ..core.ffmpeg import extract_frame, format_time, get_keyframes, kill_proc_box, parse_time
 
 
 class FrameView(QWidget):
@@ -86,14 +86,7 @@ class PreviewFrameLoader(QThread):
 
     def stop(self) -> None:
         self._stop = True
-        with QMutexLocker(self._mutex):
-            procs = list(self._proc_box)
-        for proc in procs:
-            if proc.poll() is None:
-                try:
-                    proc.kill()
-                except OSError:
-                    pass
+        kill_proc_box(self._proc_box)
 
     def run(self) -> None:
         while not self._stop:
@@ -149,14 +142,7 @@ class KeyframeLoader(QThread):
 
     def stop(self) -> None:
         self._stop = True
-        with QMutexLocker(self._mutex):
-            procs = list(self._proc_box)
-        for proc in procs:
-            if proc.poll() is None:
-                try:
-                    proc.kill()
-                except OSError:
-                    pass
+        kill_proc_box(self._proc_box)
 
     def _cancelled(self) -> bool:
         with QMutexLocker(self._mutex):
@@ -206,14 +192,7 @@ class ThumbnailLoader(QThread):
 
     def stop(self) -> None:
         self._stop = True
-        with QMutexLocker(self._mutex):
-            procs = list(self._proc_box)
-        for proc in procs:
-            if proc.poll() is None:
-                try:
-                    proc.kill()
-                except OSError:
-                    pass
+        kill_proc_box(self._proc_box)
 
     def run(self) -> None:
         # 保持线程存活而不是队列空就退出：否则 add() 在线程即将退出时入队，

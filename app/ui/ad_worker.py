@@ -9,6 +9,7 @@ from typing import List, Optional, Sequence
 from PySide6.QtCore import QThread, Signal
 
 from ..core.ad_detect import AdStreamDetector
+from ..core.ffmpeg import kill_proc_box
 from ..core.logger import log_error, log_info
 
 
@@ -42,13 +43,7 @@ class AdDetectWorker(QThread):
         with self._lock:
             self._stop = True
             self._wake.set()
-        procs = list(self._proc_box)
-        for proc in procs:
-            if proc.poll() is None:
-                try:
-                    proc.kill()
-                except OSError:
-                    pass
+        kill_proc_box(self._proc_box)
 
     def feed(self, frames: Sequence[float]) -> None:
         """关键帧扫描产出的增量时间点（可按任意批次多次调用）。"""
