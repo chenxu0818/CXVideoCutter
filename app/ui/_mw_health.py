@@ -100,6 +100,9 @@ class HealthMixin:
         finally:
             self._stop_and_wait(worker)
             self._active_worker = None
+        if holder["error"] is not None:
+            title = tr("检测失败") if getattr(worker, "mode", "") == "detect" else tr("修复失败")
+            show_warning(self, title, str(holder["error"]) or tr("操作过程中出现错误"))
         return holder["done"], holder["error"] or holder["value"]
 
 
@@ -298,10 +301,19 @@ class HealthMixin:
             if ad_worker is not None:
                 ad_worker.stop()
 
+        def on_scan_failed(message: str) -> None:
+            log_error(f"[关键帧] {message}: {path}")
+            gate["cancelled"] = True
+            if ad_worker is not None:
+                ad_worker.stop()
+            show_warning(self, tr("提示"), message)
+            dlg.reject()
+
         dlg.stopped.connect(on_stopped)
         dlg.rejected.connect(on_stopped)   # 点标题栏 X 关闭也算取消
         loader.progress.connect(on_progress)
         loader.keyframes_partial.connect(on_partial)
+        loader.scan_failed.connect(on_scan_failed)
         loader.finished_load.connect(on_finished)
         if ad_cached is None:
             videos = source.video_streams()

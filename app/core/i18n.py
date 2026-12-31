@@ -359,6 +359,12 @@ TRANSLATIONS = {
         "拖入多个视频提示": "一次只能開啟一個影片，其餘 {n} 個影片已忽略。",
         "下载缺少摘要": "官方未提供 SHA256 摘要，無法安全校驗更新包，已刪除。請從 GitHub Releases 手動下載。",
         "新版启动失败": "新版已下載，但啟動失敗，目前版本繼續保持運行。請手動開啟：\n{path}",
+        # v1.2.7: 体检异常提示与导出取消关闭提示
+        "检测到 {n} 处 DTS 倒退，可能导致解码器报错或播放卡顿；无损修复只压缩空洞与归零起点，不会重排乱序包，若播放正常可忽略。":
+            "偵測到 {n} 處 DTS 倒退，可能導致解碼器報錯或播放卡頓；無損修復只壓縮空洞與歸零起點，不會重排亂序包，若播放正常可忽略。",
+        "检测失败": "偵測失敗",
+        "操作过程中出现错误": "操作過程中發生錯誤",
+        "正在取消导出，请稍后再关闭窗口": "正在取消匯出，請稍後再關閉視窗",
     },
     "en": {
         "修复视频": "Repair video",
@@ -642,6 +648,12 @@ TRANSLATIONS = {
         "拖入多个视频提示": "Only one video can be opened at a time; {n} other video(s) were ignored.",
         "下载缺少摘要": "The official release has no SHA256 digest, so the update cannot be verified. The file was removed. Please download it manually from GitHub Releases.",
         "新版启动失败": "The new version was downloaded but failed to start. This version stays running. Please open it manually:\n{path}",
+        # v1.2.7: 体检异常提示与导出取消关闭提示
+        "检测到 {n} 处 DTS 倒退，可能导致解码器报错或播放卡顿；无损修复只压缩空洞与归零起点，不会重排乱序包，若播放正常可忽略。":
+            "Detected {n} DTS regression(s), which may cause decoder errors or playback stutter. Lossless repair only compresses gaps and zeroes the start offset; out-of-order packets are not reordered and can be ignored if playback is fine.",
+        "检测失败": "Detection failed",
+        "操作过程中出现错误": "An error occurred during the operation",
+        "正在取消导出，请稍后再关闭窗口": "Export is being cancelled. Please try closing the window again shortly.",
     },
 }
 

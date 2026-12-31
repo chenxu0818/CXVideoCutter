@@ -17,6 +17,9 @@ class ExportDialog(CenterOnShow, QDialog):
         self._busy = False
         self.setWindowTitle(tr("导出设置"))
         self.setWindowIcon(app_icon())
+        # 窗口模态：弹出导出设置后主界面不可操作，但 allow 应用内嵌套弹窗
+        # （文件选择、完成提示等）正常显示。使用 show() 而非 exec() 以免阻塞信号。
+        self.setWindowModality(Qt.WindowModality.WindowModal)
         # 固定大小：不随内容或用户拖动拉伸
         self.setFixedSize(ui_px(500), ui_px(275))
         root = QVBoxLayout(self)
@@ -44,6 +47,7 @@ class ExportDialog(CenterOnShow, QDialog):
             flags |= Qt.WindowType.WindowCloseButtonHint
         was_visible = self.isVisible()
         self.setWindowFlags(flags)
+        self.setWindowModality(Qt.WindowModality.WindowModal)
         if was_visible:
             self.show()   # 某些平台修改 flags 后窗口会被隐藏
 

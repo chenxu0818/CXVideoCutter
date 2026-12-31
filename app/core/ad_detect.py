@@ -379,28 +379,34 @@ def extract_roi_gray(path: str, t: float, crop_filter: str,
            "-frames:v", "1", "-vf", crop_filter,
            "-f", "image2", "-vcodec", "mjpeg", "-update", "1", "pipe:1"]
     proc = None
+    data = b""
     try:
         proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                                 creationflags=NO_WINDOW)
         if proc_box is not None:
             with PROC_BOX_LOCK:
                 proc_box.append(proc)
-        try:
-            data, _ = proc.communicate(timeout=30)
-        finally:
-            if proc_box is not None:
-                with PROC_BOX_LOCK:
-                    try:
-                        proc_box.remove(proc)
-                    except ValueError:
-                        pass
+        # communicate 期间保留在 proc_box 中，取消时可立即 kill；
+        # 超时后也要 wait() 回收子进程，避免僵尸进程。
+        data, _ = proc.communicate(timeout=30)
     except (OSError, subprocess.TimeoutExpired):
         if proc is not None and proc.poll() is None:
             try:
                 proc.kill()
             except OSError:
                 pass
+            try:
+                proc.wait(timeout=5)
+            except (subprocess.TimeoutExpired, OSError):
+                pass
         return None
+    finally:
+        if proc is not None and proc_box is not None:
+            with PROC_BOX_LOCK:
+                try:
+                    proc_box.remove(proc)
+                except ValueError:
+                    pass
     if not data:
         return None
     image = QImage.fromData(data)

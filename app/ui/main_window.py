@@ -768,5 +768,9 @@ class MainWindow(HealthMixin, PlaybackMixin, EditorMixin, ExportMixin, SettingsM
             self._stop_and_wait(thread)
         if self._worker and self._worker.isRunning():
             self._worker.cancel()
-            self._worker.wait(3000)
+            if not self._worker.wait(3000):
+                # 导出线程尚未退出时不能销毁 QThread；拒绝本次关闭，稍后重试
+                show_info(self, tr("提示"), tr("正在取消导出，请稍后再关闭窗口"))
+                event.ignore()
+                return
         event.accept()

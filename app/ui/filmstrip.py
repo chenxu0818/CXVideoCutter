@@ -22,7 +22,7 @@ from ..core.cleanup import cache_subdir
 from ..core.ui_scale import ui_px
 from ..core.ffmpeg import (
     extract_frame, extract_frame_window, extract_frames_at,
-    extract_keyframes_parallel, format_time,
+    extract_keyframes_parallel, format_time, kill_proc_box,
 )
 
 
@@ -108,14 +108,7 @@ class FilmstripLoader(QThread):
         self._stop = True
         # 立即 kill 正在运行的 ffmpeg 子进程；只设标志会让线程阻塞在
         # subprocess 上最多 60 秒，closeEvent 时导致界面"卡死自动关闭"。
-        with QMutexLocker(self._mutex):
-            procs = list(self._proc_box)
-        for proc in procs:
-            if proc.poll() is None:
-                try:
-                    proc.kill()
-                except OSError:
-                    pass
+        kill_proc_box(self._proc_box)
 
     # ------------------------------------------------------------------
     # 帧缓存

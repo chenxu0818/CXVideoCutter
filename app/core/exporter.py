@@ -54,6 +54,12 @@ def export_workers(override: int | None = None) -> int:
     return max(1, min(MAX_EXPORT_WORKERS, value))
 
 
+def resolve_export_workers(settings) -> int:
+    """把 ExportSettings.max_workers 解析为实际并发数；0/None 表示使用默认值。"""
+    override = getattr(settings, "max_workers", None)
+    return export_workers(None if not override else override)
+
+
 def _kill_process_tree(proc: subprocess.Popen) -> tuple[bool, str]:
     """彻底结束 ffmpeg 进程树，返回 (是否成功, 失败原因)。
 
@@ -485,7 +491,7 @@ class ExportWorker(QThread):
 
             # 各片段临时文件/输出文件互不依赖，可在有上限的线程池中并发处理；
             # 合并步骤仍严格按原始片段顺序读取 concat_lines。
-            workers = export_workers(getattr(self.settings, "max_workers", None))
+            workers = resolve_export_workers(self.settings)
             if workers > 1 and len(segment_list) > 1:
                 log_info(f"多段导出并发数={workers}（片段数={len(segment_list)}）")
 

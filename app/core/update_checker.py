@@ -152,6 +152,13 @@ class UpdateChecker(QThread):
     result = Signal(str, str)
     found = Signal(str, str, str, str)
 
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._cancelled = False
+
+    def cancel(self) -> None:
+        self._cancelled = True
+
     def _fetch(self, use_proxy: bool) -> dict:
         with build_opener(use_proxy).open(request(_RELEASES_URL), timeout=12) as response:
             return json.loads(response.read().decode("utf-8"))
@@ -161,10 +168,14 @@ class UpdateChecker(QThread):
             try:
                 data = self._fetch(True)
             except Exception as exc:
+                if self._cancelled:
+                    return
                 if not is_cert_error(exc):
                     raise
                 log_info("[更新] 证书校验失败，绕过系统代理重试一次（不关闭校验）")
                 data = self._fetch(False)
+            if self._cancelled:
+                return
             latest = str(data.get("tag_name") or "").strip()
             if not latest:
                 raise ValueError("no release found")
@@ -179,6 +190,8 @@ class UpdateChecker(QThread):
             else:
                 self.result.emit("success", tr("已是最新版本"))
         except Exception as exc:
+            if self._cancelled:
+                return
             log_error(f"[更新] 检查失败：{exc}")
             if is_cert_error(exc):
                 self.result.emit("cert", tr("证书验证失败"))

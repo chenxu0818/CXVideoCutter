@@ -255,7 +255,8 @@ class Timeline(QWidget):
         self.canvas.seekRequested.connect(self.seekRequested.emit)
         self.canvas.segmentCreated.connect(self.segmentCreated.emit)
         self.canvas.positionChanged.connect(self.positionChanged.emit)
-        self.canvas.zoomChanged.connect(self._sync_scroll)
+        # viewChanged 在缩放与滚轮平移时都会发出，统一用它同步滚动条
+        self.canvas.viewChanged.connect(self._sync_scroll)
         self.canvas.viewChanged.connect(self.ad_bar.update)
         self.ad_bar.adSeekRequested.connect(self.adSeekRequested.emit)
         self.scroll.valueChanged.connect(self._on_scroll)

@@ -25,6 +25,17 @@ from ..core.update_checker import (
 from ..version import APP_VERSION_TAG
 from .msgbox import CenterOnShow, ask_download_or_skip, ask_yes_no, show_warning
 
+# closeEvent 时若网络线程仍阻塞在 socket 上，脱离 parent 并保活到自然结束，
+# 避免销毁仍在运行的 QThread 触发崩溃。
+_LINGERING_THREADS: list = []
+
+
+def _keep_alive_until_finished(thread) -> None:
+    thread.setParent(None)
+    _LINGERING_THREADS.append(thread)
+    thread.finished.connect(lambda: _LINGERING_THREADS.remove(thread)
+                            if thread in _LINGERING_THREADS else None)
+
 
 class UpdateDialog(CenterOnShow, QDialog):
     """帮助 → 更新：当前版本 / GitHub 地址 / 检查更新。"""
@@ -159,8 +170,12 @@ class UpdateDialog(CenterOnShow, QDialog):
         if downloader is not None and downloader.isRunning():
             downloader.cancel()
             downloader.wait(3000)
+            if downloader.isRunning():
+                _keep_alive_until_finished(downloader)
         checker = self._checker
         if checker is not None and checker.isRunning():
-            checker.quit()
+            checker.cancel()
             checker.wait(3000)
+            if checker.isRunning():
+                _keep_alive_until_finished(checker)
         super().closeEvent(event)

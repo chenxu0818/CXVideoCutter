@@ -302,6 +302,7 @@ def _run_cancellable(
     should_stop,
     proc_box: Optional[list],
     line_cb=None,
+    status_box: Optional[dict] = None,
 ) -> str:
     """启动子进程并逐行读取 stdout，支持协作式取消。
 
@@ -387,13 +388,17 @@ def _run_cancellable(
                     proc_box.remove(proc)
     # 超时返回空串：绝不把截断结果当作完整关键帧表写入缓存
     if timed_out[0] or (should_stop is not None and should_stop()):
+        if status_box is not None:
+            status_box["timed_out"] = timed_out[0]
+            if should_stop is not None and should_stop():
+                status_box["cancelled"] = True
         return ""
     return "".join(lines)
 
 
 def _probe_keyframes_from_packets(
     path: str, should_stop=None, proc_box=None, progress_cb=None, duration: float = 0.0,
-    start_time: float = 0.0, on_keyframe=None,
+    start_time: float = 0.0, on_keyframe=None, status_box: Optional[dict] = None,
 ) -> List[float]:
     """方式一：通过 packet flags 读取关键帧（最快）。
 
@@ -435,7 +440,8 @@ def _probe_keyframes_from_packets(
 
     # 冷扫描大文件（20GB+）并与其他读盘任务重叠时可能超过 180s，
     # 超时只作兜底；取消由 should_stop 协作式完成，故给足 600s。
-    output = _run_cancellable(cmd, 600, should_stop, proc_box, line_cb=on_line)
+    output = _run_cancellable(cmd, 600, should_stop, proc_box,
+                              line_cb=on_line, status_box=status_box)
     times: List[float] = []
     for line in output.splitlines():
         line = line.strip()
@@ -453,7 +459,8 @@ def _probe_keyframes_from_packets(
     return times
 
 
-def _probe_keyframes_from_frames(path: str, should_stop=None, proc_box=None) -> List[float]:
+def _probe_keyframes_from_frames(path: str, should_stop=None, proc_box=None,
+                                 status_box: Optional[dict] = None) -> List[float]:
     """方式二：只解码关键帧，兼容 packet 中无 flags 的容器。"""
     cmd = [
         FFPROBE, "-v", "error", "-select_streams", "v:0",
@@ -461,7 +468,7 @@ def _probe_keyframes_from_frames(path: str, should_stop=None, proc_box=None) -> 
         "-show_entries", "frame=best_effort_timestamp_time,pts_time,pkt_dts_time",
         "-of", "csv=p=0", path,
     ]
-    output = _run_cancellable(cmd, 300, should_stop, proc_box)
+    output = _run_cancellable(cmd, 300, should_stop, proc_box, status_box=status_box)
     times: List[float] = []
     for line in output.splitlines():
         line = line.strip()
@@ -574,7 +581,8 @@ def _save_keyframe_cache(path: str, times: List[float]) -> None:
 def get_keyframes(path: str, should_stop=None, proc_box=None,
                   max_count: int = 0, progress_cb=None,
                   duration: float = 0.0,
-                  on_partial=None) -> List[float]:
+                  on_partial=None,
+                  on_error=None) -> List[float]:
     """读取视频流关键帧时间点（升序），带多种探测方式兜底。
 
     should_stop 返回 True 时立即 kill 子进程并返回空列表；proc_box 用于
@@ -592,6 +600,8 @@ def get_keyframes(path: str, should_stop=None, proc_box=None,
         if on_partial is not None:
             on_partial(list(cached))
         if max_count > 0 and len(cached) > max_count:
+            if max_count == 1:
+                return [cached[0]]
             step = (len(cached) - 1) / float(max_count - 1)
             return [cached[int(round(i * step))] for i in range(max_count)]
         return cached
@@ -612,12 +622,29 @@ def get_keyframes(path: str, should_stop=None, proc_box=None,
             on_partial(partial["buf"])
             partial["buf"] = []
 
+    status: dict = {}
     times = _probe_keyframes_from_packets(
         path, should_stop, proc_box, progress_cb=progress_cb, duration=duration,
         start_time=start, on_keyframe=_emit_partial if on_partial is not None else None,
+        status_box=status,
     )
-    if not times and not (should_stop and should_stop()):
-        times = _probe_keyframes_from_frames(path, should_stop, proc_box)
+    # 超时或取消时先前已通过 on_partial 吐出的关键帧只是半截结果，
+    # 绝不能再进入 300s 帧级兜底扫描，也不能把两套结果混合喂给下游。
+    if status.get("timed_out"):
+        if on_error is not None:
+            on_error("关键帧扫描超时")
+        return []
+    if should_stop is not None and should_stop():
+        if on_error is not None:
+            on_error("关键帧扫描已取消")
+        return []
+    if not times:
+        times = _probe_keyframes_from_frames(path, should_stop, proc_box,
+                                             status_box=status)
+    if status.get("timed_out"):
+        if on_error is not None:
+            on_error("关键帧扫描超时")
+        return []
     if should_stop is not None and should_stop():
         return []
     if start > 0:
@@ -633,6 +660,8 @@ def get_keyframes(path: str, should_stop=None, proc_box=None,
     if times:
         _save_keyframe_cache(path, times)
     if max_count > 0 and len(times) > max_count:
+        if max_count == 1:
+            return [times[0]]
         step = (len(times) - 1) / float(max_count - 1)
         times = [times[int(round(i * step))] for i in range(max_count)]
     return times
@@ -710,7 +739,8 @@ def extract_frame(path: str, time: float, output_path: str, width: int = 320,
         )
     except OSError:
         return False
-    proc_box.append(proc)
+    with PROC_BOX_LOCK:
+        proc_box.append(proc)
     try:
         proc.wait(timeout=60)
         return proc.returncode == 0 and os.path.isfile(output_path)
@@ -722,8 +752,13 @@ def extract_frame(path: str, time: float, output_path: str, width: int = 320,
                 pass
         return False
     finally:
-        if proc in proc_box:
-            proc_box.remove(proc)
+        try:
+            proc.wait(timeout=2)
+        except (subprocess.TimeoutExpired, OSError):
+            pass
+        with PROC_BOX_LOCK:
+            if proc in proc_box:
+                proc_box.remove(proc)
 
 
 def extract_frame_window(
@@ -798,6 +833,14 @@ def extract_frames_at(
     if count == 0:
         return results
     os.makedirs(out_dir, exist_ok=True)
+    # 先清掉本次将写出的旧文件，避免 ffmpeg 失败/超时时把过期缩略图当成新帧
+    for i in valid:
+        old = os.path.join(out_dir, f"{prefix}_{i:03d}.jpg")
+        if os.path.isfile(old):
+            try:
+                os.remove(old)
+            except OSError:
+                pass
     cmd: List[str] = [FFMPEG, "-v", "error", "-y"]
     for i in valid:
         cmd += ["-ss", f"{max(0.0, times[i]):.6f}", "-i", path]
@@ -808,8 +851,10 @@ def extract_frames_at(
                 os.path.join(out_dir, f"{prefix}_{valid[k]:03d}.jpg")]
     try:
         # 复用可取消执行：把 stderr 丢弃、stdout 也需要读取完毕
-        output = _run_cancellable(cmd, 180, should_stop, proc_box)
-        _ = output
+        status: dict = {}
+        _run_cancellable(cmd, 180, should_stop, proc_box, status_box=status)
+        if status.get("timed_out"):
+            return results
     except (subprocess.TimeoutExpired, OSError):
         pass
     if should_stop is not None and should_stop():

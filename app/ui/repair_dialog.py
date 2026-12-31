@@ -65,7 +65,7 @@ class RepairReportDialog(CenterOnShow, QDialog):
                 detail.setStyleSheet("color: #888888;")
                 gl.addWidget(cb)
                 gl.addWidget(detail)
-                self._checks.append(cb)
+                self._checks.append((cb, issue))
             holder_layout.addWidget(group)
 
         if others:
@@ -97,8 +97,7 @@ class RepairReportDialog(CenterOnShow, QDialog):
 
     @property
     def checked_issues(self) -> list[Issue]:
-        selected = {cb.text() for cb in self._checks if cb.isChecked()}
-        return [i for i in self.result.fixable_issues if i.title in selected]
+        return [issue for cb, issue in self._checks if cb.isChecked()]
 
 
 class RepairProgressDialog(CenterOnShow, QDialog):
@@ -135,8 +134,8 @@ class RepairProgressDialog(CenterOnShow, QDialog):
 
         buttons = QDialogButtonBox(self)
         buttons.setCenterButtons(True)
-        stop = buttons.addButton(tr("停止"), QDialogButtonBox.ButtonRole.RejectRole)
-        stop.clicked.connect(self._on_stop)
+        buttons.addButton(tr("停止"), QDialogButtonBox.ButtonRole.RejectRole)
+        # RejectRole 按钮点击已触发 buttons.rejected，不再额外连 clicked
         buttons.rejected.connect(self._on_stop)
         layout.addWidget(buttons)
 

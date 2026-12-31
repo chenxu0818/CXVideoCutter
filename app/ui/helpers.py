@@ -130,6 +130,7 @@ class KeyframeLoader(QThread):
 
     finished_load = Signal(list)
     keyframes_partial = Signal(list)  # 顺序扫描中增量吐出已确认的关键帧
+    scan_failed = Signal(str)         # 超时等致命错误：先前 partial 全部作废
     progress = Signal(int)  # 0~100
 
     def __init__(self, path: str, duration: float = 0.0, parent=None):
@@ -160,8 +161,10 @@ class KeyframeLoader(QThread):
             self.path, should_stop=self._cancelled, proc_box=self._proc_box,
             progress_cb=on_progress, duration=self.duration,
             on_partial=on_partial,
+            on_error=lambda message: self.scan_failed.emit(message)
+            if not self._cancelled() else None,
         )
-        if not self._cancelled():
+        if not self._cancelled() and frames is not None:
             self.progress.emit(100)
             self.finished_load.emit(frames)
 

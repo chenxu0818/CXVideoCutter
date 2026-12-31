@@ -337,7 +337,7 @@ def _detect_issues_uncached(
     audios = [s for s in streams if s.get("codec_type") == "audio"]
     if not video:
         result.issues.append(Issue(
-            "no_video", tr("未找到视频流"), tr("文件中没有可识别的视频轨道。"), True, "warn"))
+            "no_video", tr("未找到视频流"), tr("文件中没有可识别的视频轨道。"), False, "warn"))
         return result
 
     v = video[0]
